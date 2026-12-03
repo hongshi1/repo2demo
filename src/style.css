@@ -8,3 +8,6 @@ button{padding:11px 18px;border:0;border-radius:8px;background:#176a4f;color:whi
 button:disabled{opacity:.55}.hint{font-size:14px;margin-bottom:0}h2{margin:0 0 12px;font-size:21px}
 video{width:100%;background:#172f2f;border-radius:8px}li{margin:8px 0}a{color:#176a4f}
 nav{display:flex;flex-wrap:wrap;gap:12px;font-size:14px}
+.modes{margin-bottom:18px}.modes button[aria-pressed=false]{background:#e1ebe4;color:#21513f}
+input[type=file]{display:block;width:100%;margin-bottom:12px}
+.video-claims li{padding:6px 0}.video-claims li span{color:#50655c;padding:0 8px}

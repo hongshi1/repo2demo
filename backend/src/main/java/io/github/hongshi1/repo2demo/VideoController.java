@@ -1,0 +1,240 @@
+package io.github.hongshi1.repo2demo;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.io.IOException;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+import static org.springframework.http.HttpStatus.*;
+
+@RestController
+@RequestMapping("/api/video")
+public class VideoController {
+    private final ObjectMapper json;
+    private final Path project;
+    private final String python;
+    private final VideoUploads uploads;
+    private final VideoAdmission admission;
+    private final ExecutorService jobs = new ThreadPoolExecutor(
+            1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(4));
+    private final Set<String> active = ConcurrentHashMap.newKeySet();
+    private final Semaphore querySlots = new Semaphore(2);
+    private final Set<Process> children = ConcurrentHashMap.newKeySet();
+
+    public VideoController(@Value("${repo2demo.project:.}") String root,
+                           @Value("${repo2demo.python:python}") String python,
+                           ObjectMapper json, VideoAdmission admission) throws IOException {
+        this.json = json;
+        this.project = Path.of(root).toAbsolutePath().normalize();
+        this.python = python;
+        this.uploads = new VideoUploads(project.resolve("runs").resolve("media"), json, admission);
+        this.admission = admission;
+    }
+
+    record UploadRequest(String name, long size) {}
+    record QueryRequest(String question) {}
+
+    @PostMapping("/uploads")
+    @ResponseStatus(CREATED)
+    public VideoUploads.Status create(@RequestBody UploadRequest request) throws IOException {
+        if (!admission.allow("upload")) throw new ResponseStatusException(TOO_MANY_REQUESTS, "Upload budget exhausted.");
+        return uploads.create(request.name(), request.size());
+    }
+
+    @GetMapping("/uploads/{id}")
+    public VideoUploads.Status upload(@PathVariable String id) throws IOException {
+        return uploads.status(id);
+    }
+
+    @PutMapping(value = "/uploads/{id}/chunks/{number}", consumes = MediaType.APPLICATION_OCTET_STREAM_VALUE)
+    @ResponseStatus(NO_CONTENT)
+    public void chunk(@PathVariable String id, @PathVariable int number,
+                      @RequestHeader("X-Chunk-Sha256") String hash, HttpServletRequest request) throws IOException {
+        uploads.put(id, number, hash, request.getInputStream());
+    }
+
+    @PutMapping(value = "/uploads/{id}/subtitles", consumes = MediaType.APPLICATION_OCTET_STREAM_VALUE)
+    @ResponseStatus(NO_CONTENT)
+    public void subtitles(@PathVariable String id, HttpServletRequest request) throws IOException {
+        uploads.putSubtitles(id, request.getInputStream());
+    }
+
+    @PostMapping("/uploads/{id}/complete")
+    @ResponseStatus(ACCEPTED)
+    public Map<String, String> complete(@PathVariable String id) throws IOException {
+        String videoId = uploads.complete(id);
+        enqueue(videoId);
+        return Map.of("id", videoId);
+    }
+
+    @PostMapping("/{id}/resume")
+    @ResponseStatus(ACCEPTED)
+    public Map<String, String> resume(@PathVariable String id) throws IOException {
+        enqueue(id);
+        return Map.of("id", id);
+    }
+
+    @GetMapping("/{id}")
+    public Map<String, Object> status(@PathVariable String id) throws IOException {
+        Path folder = uploads.videoFolder(id);
+        JsonNode state = state(folder);
+        String stage = state == null ? "queued" : state.path("stage").asText();
+        if (!active.contains(id) && !Set.of("done", "failed").contains(stage)) stage = "interrupted";
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("id", id);
+        result.put("stage", stage);
+        result.put("input", json.readTree(folder.resolve("input.json").toFile()));
+        if (state != null) result.put("progress", state);
+        if ("done".equals(stage)) {
+            JsonNode context = json.readTree(folder.resolve("video-context.json").toFile());
+            result.put("overview", context.path("overview"));
+            result.put("sourceCounts", context.path("source_counts"));
+            result.put("duration", context.path("metadata").path("duration"));
+            result.put("retrieval", context.path("retrieval"));
+        }
+        return result;
+    }
+
+    @GetMapping("/{id}/files/{name}")
+    public ResponseEntity<FileSystemResource> file(@PathVariable String id, @PathVariable String name) {
+        String type = switch (name) {
+            case "video.mp4" -> "video/mp4";
+            case "video-context.json" -> "application/json";
+            default -> throw new ResponseStatusException(NOT_FOUND);
+        };
+        return resource(uploads.videoFolder(id).resolve(name), type);
+    }
+
+    @GetMapping("/{id}/frames/{name}")
+    public ResponseEntity<FileSystemResource> frame(@PathVariable String id, @PathVariable String name) {
+        if (!name.matches("[0-9]{5}\\.jpg")) throw new ResponseStatusException(NOT_FOUND);
+        return resource(uploads.videoFolder(id).resolve("frames").resolve(name), "image/jpeg");
+    }
+
+    @PostMapping(value = "/{id}/query", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public JsonNode query(@PathVariable String id, @RequestBody QueryRequest request) throws IOException {
+        String question = request.question();
+        if (question == null || question.isBlank() || question.length() > 500) {
+            throw new ResponseStatusException(BAD_REQUEST, "Enter a question up to 500 characters.");
+        }
+        Path folder = uploads.videoFolder(id);
+        JsonNode state = state(folder);
+        if (state == null || !state.path("stage").asText().equals("done")) {
+            throw new ResponseStatusException(CONFLICT, "VideoContext is not ready.");
+        }
+        if (!querySlots.tryAcquire()) throw new ResponseStatusException(TOO_MANY_REQUESTS, "Query workers are busy.");
+        Path result = null;
+        Path stderr = null;
+        try {
+            if (!admission.allow("query")) throw new ResponseStatusException(TOO_MANY_REQUESTS, "Query budget exhausted.");
+            result = Files.createTempFile(folder, "query-", ".json");
+            stderr = Files.createTempFile(folder, "query-", ".log");
+            execute(List.of("query", folder.toString(), "--question=" + question), result, stderr, 90);
+            return json.readTree(result.toFile());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new ResponseStatusException(SERVICE_UNAVAILABLE, "Query was interrupted.");
+        } catch (IOException failure) {
+            throw new ResponseStatusException(BAD_GATEWAY, "Evidence retrieval failed.", failure);
+        } finally {
+            querySlots.release();
+            if (result != null) Files.deleteIfExists(result);
+            if (stderr != null) Files.deleteIfExists(stderr);
+        }
+    }
+
+    private synchronized void enqueue(String id) throws IOException {
+        Path folder = uploads.videoFolder(id);
+        if (active.contains(id)) return;
+        if (Files.isRegularFile(folder.resolve("video-context.json"))) {
+            JsonNode existing = state(folder);
+            if (existing != null && existing.path("stage").asText().equals("done")) return;
+        }
+        writeStatus(folder, Map.of("stage", "queued"));
+        active.add(id);
+        try {
+            jobs.submit(() -> index(id, folder));
+        } catch (RejectedExecutionException busy) {
+            active.remove(id);
+            writeStatus(folder, Map.of("stage", "interrupted", "error", "Queue full. Resume later."));
+            throw new ResponseStatusException(TOO_MANY_REQUESTS, "Video queue is full.");
+        }
+    }
+
+    private void index(String id, Path folder) {
+        try {
+            execute(List.of("index", folder.toString()), folder.resolve("worker-output.json"),
+                    folder.resolve("worker.log"), 1800);
+        } catch (IOException failure) {
+            try {
+                JsonNode previous = state(folder);
+                if (previous == null || !previous.path("stage").asText().equals("failed")) {
+                    writeStatus(folder, Map.of("stage", "failed", "error", "Media worker failed. Check local worker.log."));
+                }
+            } catch (IOException ignored) { /* status will show interrupted if the disk is unavailable. */ }
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+        } finally {
+            active.remove(id);
+        }
+    }
+
+    private void execute(List<String> arguments, Path stdout, Path stderr, long timeout)
+            throws IOException, InterruptedException {
+        List<String> command = new ArrayList<>(List.of(python, "-X", "utf8", "media/analyze.py"));
+        command.addAll(arguments);
+        Process child = new ProcessBuilder(command).directory(project.toFile())
+                .redirectOutput(stdout.toFile()).redirectError(stderr.toFile()).start();
+        children.add(child);
+        try {
+            if (!child.waitFor(timeout, TimeUnit.SECONDS)) throw new IOException("Media worker timed out.");
+            if (child.exitValue() != 0) throw new IOException("Media worker exited " + child.exitValue());
+        } finally {
+            if (child.isAlive()) terminate(child);
+            children.remove(child);
+        }
+    }
+
+    private JsonNode state(Path folder) throws IOException {
+        Path path = folder.resolve("media-status.json");
+        return Files.isRegularFile(path) ? json.readTree(path.toFile()) : null;
+    }
+
+    private void writeStatus(Path folder, Map<String, String> value) throws IOException {
+        Path temp = Files.createTempFile(folder, "status-", ".tmp");
+        try {
+            json.writeValue(temp.toFile(), value);
+            Files.move(temp, folder.resolve("media-status.json"),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
+    private static ResponseEntity<FileSystemResource> resource(Path file, String type) {
+        if (!Files.isRegularFile(file)) throw new ResponseStatusException(NOT_FOUND);
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(type)).body(new FileSystemResource(file));
+    }
+
+    private static void terminate(Process child) {
+        child.descendants().forEach(ProcessHandle::destroyForcibly);
+        child.destroyForcibly();
+    }
+
+    @PreDestroy
+    void stop() {
+        jobs.shutdownNow();
+        children.forEach(VideoController::terminate);
+    }
+}

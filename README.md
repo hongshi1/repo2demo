@@ -46,6 +46,28 @@ Each successful run includes the replay plan, launch manifest, demovie flow and 
 
 The launch manifest records the entry script hash and the current Git revision when available. The video demonstrates the observed scenario and its configured checks.
 
+## Analyze an existing tutorial
+
+Install the local media dependencies with `python -m pip install -r media/requirements.txt`. Set
+`REPO2DEMO_PYTHON` if the server should use another Python environment. Select **分析视频** in the
+workbench, choose an MP4 and optionally an SRT. Uploads use resumable, SHA-256 verified 4 MiB chunks.
+The worker runs faster-whisper ASR and RapidOCR concurrently and stores their checkpoints separately.
+The resulting VideoContext aligns speech, OCR and subtitle evidence by timestamp.
+
+Set `REPO2DEMO_EMBED_MODEL` to a Sentence Transformers model ID or a local snapshot path after installing
+`media/requirements-embedding.txt` to combine BM25 with learned embeddings. The default also supports local keyword
+retrieval with a hashed lexical vector. The evidence panel returns verified source excerpts with timestamps
+and an optional source image. ASR downloads its model on first use unless `REPO2DEMO_ASR_MODEL` points to a
+cache or compatible model directory.
+
+For Redis-backed chunk receipts and a shared upload/query rate limit, start a local Redis service and set
+`REPO2DEMO_REDIS_URL` to its Redisson address, such as `redis://127.0.0.1:6379`. The rate limiter uses
+server time to refill tokens. With Redis configured, unavailable admission returns HTTP 503.
+
+Run the media API acceptance script with `python scripts/check-video-analysis.py VIDEO.mp4 CAPTIONS.srt`
+against a running server using the released timeout tutorial. See [the capability checklist](docs/video-agent-scope.md)
+for the current state of the Video Agent extension.
+
 ## Development
 
 ```sh

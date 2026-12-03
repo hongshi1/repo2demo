@@ -1,8 +1,11 @@
 import { createApp, ref, computed, onUnmounted } from 'vue';
+import VideoAnalysis from './video-analysis.js';
 import './style.css';
 
 createApp({
+  components: { VideoAnalysis },
   setup() {
+    const mode = ref('record');
     const goal = ref('演示如何设置请求超时');
     const run = ref(null);
     const error = ref('');
@@ -39,11 +42,15 @@ createApp({
       } catch (reason) { fail(reason); }
     }
     onUnmounted(() => clearTimeout(timer));
-    return { goal, run, error, active, api, labels, start };
+    return { goal, run, error, active, api, labels, start, mode };
   },
   template: '<main>' +
     '<header><span>Repo2Demo</span><p>真实浏览器操作 · 可复核的软件教程</p></header>' +
-    '<form @submit.prevent="start"><label for="goal">演示目标</label>' +
+    '<nav class="modes" aria-label="工作模式">' +
+    '<button @click="mode = \'record\'" :aria-pressed="mode === \'record\'">录制教程</button>' +
+    '<button @click="mode = \'analysis\'" :aria-pressed="mode === \'analysis\'">分析视频</button></nav>' +
+    '<video-analysis v-show="mode === \'analysis\'" />' +
+    '<div v-show="mode === \'record\'"><form @submit.prevent="start"><label for="goal">演示目标</label>' +
     '<div class="controls"><input id="goal" v-model="goal" maxlength="300" required>' +
     '<button :disabled="active">{{ active ? "正在生成" : "生成教程" }}</button></div>' +
     '<p class="hint">示例应用支持设置请求超时或重试次数。</p></form>' +
@@ -56,5 +63,5 @@ createApp({
     '<a :href="api + \'/evidence/\' + step.step">{{ step.action }}</a> {{ step.actual }}</li></ol>' +
     '<nav v-if="run.artifacts?.length" aria-label="工件下载">' +
     '<a v-for="name in run.artifacts" :key="name" :href="api + \'/files/\' + name" download>{{ name }}</a></nav>' +
-    '</section></main>',
+    '</section></div></main>',
 }).mount('#app');
