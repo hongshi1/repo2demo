@@ -11,6 +11,7 @@ nav{display:flex;flex-wrap:wrap;gap:12px;font-size:14px}
 .modes{margin-bottom:18px}.modes button[aria-pressed=false]{background:#e1ebe4;color:#21513f}
 input[type=file]{display:block;width:100%;margin-bottom:12px}
 .video-claims li{padding:6px 0}.video-claims li span{color:#50655c;padding:0 8px}
+.citation { margin: 2px 0 2px 4px; padding: 4px 8px; background: #e7efea; color: #174f3c; font-size: 14px; cursor: pointer; }
 
 .cut-editor { margin-top: 28px; padding-top: 22px; border-top: 2px solid #d4e2da; }
 .cut-heading, .cut-query, .cut-tools, .cut-trim, .cut-actions, .cut-buttons {

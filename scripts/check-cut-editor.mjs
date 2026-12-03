@@ -57,7 +57,9 @@ try {
       if (route.request().postDataJSON().question === 'delayed') { staleQuery = route; return; }
       const hit = e => ({ evidence_id: e.id, start: e.start, end: e.end, source: e.source, quote: e.text });
       return respond({ claims: [hit(evidence[1]), hit(evidence[0]),
-        hit({ ...evidence[0], id: 'Q_TEMP' })] });
+        hit({ ...evidence[0], id: 'V000075', start: 7.5, end: 8 })],
+        assertions: [{ statement: 'Compare the indicated frames.', verdict: 'conflict',
+          citations: ['V000075', 'E0001'] }] });
     }
     if (path === api + '/cut') {
       if (route.request().method() === 'PUT') {
@@ -96,6 +98,11 @@ try {
   const clip = id => page.locator('[data-clip="' + id + '"]');
   await page.getByLabel('检索视频证据').fill('timeout');
   await button('查找证据').click();
+  const citations = page.getByRole('list', { name: '结论与引用' });
+  for (const [name, start] of [['回看 V000075 · 7.5 秒', 7.5], ['回看 E0001 · 2.0 秒', 2]]) {
+    await button(name, citations).click();
+    assert.equal(await page.getByLabel('原片', { exact: true }).evaluate(node => node.currentTime), start);
+  }
   await button('按原片顺序加入检索结果').click();
   assert.deepEqual(await page.locator('[data-clip]').evaluateAll(rows => rows.map(row => row.dataset.clip)), ['E0001', 'E0002']);
   await page.getByLabel('证据来源').selectOption('ocr');
@@ -171,6 +178,7 @@ try {
   releaseBridge();
   await page.getByRole('heading', { name: '等待解析' }).waitFor();
   await page.getByRole('heading', { name: '视频证据就绪' }).waitFor();
+  assert.equal(await citations.count(), 0);
   assert.equal(await page.getByLabel('检索视频证据').inputValue(), '');
   assert.equal(await button('查找证据').isEnabled(), true);
   await staleQuery.fulfill({ status: 500, json: {} });

@@ -45,6 +45,17 @@ export default {
     const lastVideo = ref(localStorage.getItem('repo2demo:last-analyzed'));
     const cutDirty = ref(false);
     const route = computed(() => video.value ? '/api/video/' + video.value.id : '');
+    const assertions = computed(() => {
+      const evidence = new Map((result.value?.claims || []).map(row => [row.evidence_id, row]));
+      const resolved = [];
+      for (const assertion of result.value?.assertions || []) {
+        const citations = assertion.citations.map(id => evidence.get(id));
+        if (citations.length && citations.every(row => row && Number.isFinite(row.start))) {
+          resolved.push({ ...assertion, citations });
+        }
+      }
+      return resolved;
+    });
     const steps = computed(() => {
       const trace = result.value?.trace;
       if (!Array.isArray(trace) || !trace.length) return null;
@@ -223,7 +234,7 @@ export default {
 
     onUnmounted(() => { clearTimeout(timer); view.abort(); });
     return { file, captions, video, player, question, result, error, percent, busy, querying,
-      route, labels, upload, resume, resuming, refresh, search, steps, seek, cutDirty, lastVideo, reopen };
+      route, labels, upload, resume, resuming, refresh, search, steps, assertions, seek, cutDirty, lastVideo, reopen };
   },
   template: /* html */ `
     <form @submit.prevent="upload">
@@ -268,11 +279,12 @@ export default {
             <li v-if="steps.review"><strong>Critic</strong> · 核验来源与时间，接受 {{ steps.review.accepted }} 条证据引用</li>
           </ul>
         </details>
-        <ul v-if="result?.assertions?.length">
-          <li v-for="assertion in result.assertions" :key="assertion.statement">
+        <ul v-if="assertions.length" aria-label="结论与引用">
+          <li v-for="assertion in assertions" :key="assertion.statement">
             <strong>{{ assertion.verdict === 'conflict' ? '证据冲突' : '证据支持' }}</strong>
             {{ assertion.statement }}
-            <span>（{{ assertion.citations.join('、') }}）</span>
+            <button v-for="row in assertion.citations" :key="row.evidence_id"
+              type="button" class="citation" @click="seek(row.start)">回看 {{ row.evidence_id }} · {{ row.start.toFixed(1) }} 秒</button>
           </li>
         </ul>
         <ol v-if="result?.claims?.length" class="video-claims">
