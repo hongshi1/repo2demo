@@ -49,11 +49,11 @@ The same evidence ID can recur across editions, so keep it paired with its editi
   Changes to preceding actions or assertions invalidate dependent recordings. A new repository
   revision invalidates all recordings, since this version checks the whole repository revision.
 - Media extraction runs independently per chapter. Unchanged chapters reuse the same text and
-  visual evidence. Final assembly uses decoded chapter frame counts at 25 fps and rechecks the
+  visual evidence. Final assembly counts video frames at 25 fps and rechecks the
   combined frame count. The index maps every chapter's local cue to the new edition's timeline.
 - The example uses a reviewed tour manifest. A developer or coding agent can write it from repo
   tests. Repo2Demo validates test anchors, chapter dependencies and observed states at runtime,
-  while review of the scientific or product meaning of free-form narration remains an author task.
+  while review of the meaning of free-form narration remains an author task.
 
 The chapter workflow uses the existing Playwright and FFmpeg recorder. APVG is a reference for
 stage-by-stage inspection and scene overrides. LangGraph checkpointers or Temporal durable
@@ -74,3 +74,16 @@ Set `REPO2DEMO_SERIES_MEDIA=1` for the ASR and OCR assertions. The check records
 resumes the six-chapter tour, changes one narration line, and introduces a failing browser
 assertion. It verifies chapter reuse, links to earlier evidence, timeline boundaries, and reuse
 of the last valid edition after the failed run.
+
+### Recorded acceptance
+
+On Windows the upstream logic suite passed all 60 tests. The first two chapters produced 101.08
+seconds. Continuing reused both recordings and their media indexes. The six-chapter edition
+decoded to 6,194 frames with audio over 247.76 seconds. Its shared index contains 23 checked
+browser observations, 42 ASR segments, 23 subtitle cues and 43 OCR spans.
+
+`edit.4` records the saved location as `Online`. The filter, reload and clear chapters rechecked
+that value at roughly 147, 202 and 238 seconds and linked back to the earlier observation.
+Changing one narration line rebuilt only the edit chapter and its index. A deliberately unmatchable
+reload assertion failed at that chapter and retained diagnostics. Restoring the valid manifest reused
+all six chapter recordings, their indexes and the previous edition.
