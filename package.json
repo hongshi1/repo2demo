@@ -6,7 +6,8 @@
   "scripts": {
     "build": "vite build",
     "demo": "node worker/run.mjs demo.config.json \"Set a request timeout\" runs/cli",
-    "test": "node --test"
+    "test": "node --test worker/*.test.mjs",
+    "series": "node worker/series.mjs"
   },
   "keywords": [],
   "author": "",

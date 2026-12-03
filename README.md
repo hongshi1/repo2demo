@@ -7,6 +7,10 @@ The included Config Studio application demonstrates saving a timeout or retry co
 The [Video Agent data flow](docs/video-dataflow.md) traces a recording from goal planning through
 browser verification, indexing, source-grounded answers and revisioned video editing.
 
+For a multi-chapter recording with resumable scenes, traceable callbacks and an index across the
+whole tutorial, see the [long-form workflow](docs/long-form.md). The example runs against the
+upstream Vanilla TodoMVC application and maps its chapters to upstream browser tests.
+
 [Watch the timeout tutorial](https://github.com/hongshi1/repo2demo/releases/download/v0.1.0/tutorial.mp4) · [Download the replay artifacts](https://github.com/hongshi1/repo2demo/releases/download/v0.1.0/Repo2Demo-demo-artifacts.zip)
 
 ![Frame from the recorded tutorial after the Save settings click](examples/tutorial-preview.png)

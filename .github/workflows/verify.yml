@@ -55,3 +55,27 @@ jobs:
           python scripts/check-targeted-ocr.py "runs/$run_id/tutorial.mp4" "runs/media/videos/$video_id/video-context.json"
           python scripts/check-video-analysis.py "runs/$run_id/tutorial.mp4" "runs/$run_id/captions.srt" --check-cut --check-model-fixture
           python -c "import json; codes=[json.loads(line)['status'] for line in open('provider.log')]; assert codes[:4] == [429,503,200,200], codes"
+
+  chapter-workflow:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node node_modules/playwright/cli.js install --with-deps --only-shell chromium
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Check out the upstream TodoMVC fixture
+        run: |
+          git init runs/upstream/todomvc-vanilla-js
+          git -C runs/upstream/todomvc-vanilla-js fetch --depth 1 https://github.com/vmj000/todomvc-vanilla-js.git acfc8a5c060dcb374371a9c23d30b9071034c927
+          git -C runs/upstream/todomvc-vanilla-js checkout --detach FETCH_HEAD
+          npm --prefix runs/upstream/todomvc-vanilla-js test
+      - name: Verify resumption, localized edits and evidence across six chapters
+        env:
+          REPO2DEMO_CAPTIONS_ONLY: '1'
+        run: node scripts/check-series.mjs examples/todomvc/tour.json runs/tour-check

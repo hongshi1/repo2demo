@@ -1,0 +1,357 @@
+{
+  "title": "Plan a release in Vanilla TodoMVC",
+  "objective": "Create a two-task release checklist, update a meeting location, distinguish active work from completed work, verify persistence after reloading, and clear the finished item.",
+  "repository": "../../runs/upstream/todomvc-vanilla-js",
+  "source": "https://github.com/vmj000/todomvc-vanilla-js",
+  "revision": "acfc8a5c060dcb374371a9c23d30b9071034c927",
+  "launch": {
+    "entry": "scripts/serve.js",
+    "ready": "/",
+    "path": "/"
+  },
+  "chapters": [
+    {
+      "id": "create",
+      "title": "Create the release checklist",
+      "objective": "Create two named tasks so the completed and active items can be distinguished later.",
+      "requires": [],
+      "tests": [
+        {
+          "file": "tests/e2e/todos.spec.js",
+          "match": "empty state, blank rejection, trimmed creation, ordering, and input focus"
+        },
+        {
+          "file": "tests/e2e/location.spec.js",
+          "match": "semantic table has four columns; creation accepts optional trimmed locations"
+        }
+      ],
+      "steps": [
+        {
+          "action": "fill",
+          "target": {
+            "label": "What needs to be done?"
+          },
+          "value": "Draft release notes",
+          "check": {
+            "label": "What needs to be done?",
+            "value": "Draft release notes"
+          },
+          "narration": "We will follow two tasks through a release checklist. Start by typing Draft release notes. This task will be our example of work that is completed before the release."
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Add todo"
+          },
+          "check": {
+            "text": "Draft release notes"
+          },
+          "narration": "Add the task and check that it appears in the table. The text moved from the entry field to a saved row."
+        },
+        {
+          "action": "fill",
+          "target": {
+            "label": "What needs to be done?"
+          },
+          "value": "Publish release",
+          "check": {
+            "label": "What needs to be done?",
+            "value": "Publish release"
+          },
+          "narration": "Now type Publish release as a separate task. Keep its title distinct so we can recognise it later when the completed item is hidden."
+        },
+        {
+          "action": "fill",
+          "target": {
+            "label": "Location (optional)"
+          },
+          "value": "Meeting room",
+          "check": {
+            "label": "Location (optional)",
+            "value": "Meeting room"
+          },
+          "narration": "Enter Meeting room in the optional location field. This gives us a second property to follow through the edit and reload."
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Add todo"
+          },
+          "check": {
+            "text": "2 items left"
+          },
+          "narration": "Add the second task. Both rows are active, and the footer now reports two items left."
+        }
+      ]
+    },
+    {
+      "id": "edit",
+      "title": "Change where the release will happen",
+      "objective": "Edit the location while retaining the identity and title of the Publish release task.",
+      "requires": [
+        "create"
+      ],
+      "tests": [
+        {
+          "file": "tests/e2e/location.spec.js",
+          "match": "explicit Save and Cancel buttons respect the combined editing transaction"
+        },
+        {
+          "file": "tests/e2e/location.spec.js",
+          "match": "filters, hidden bulk actions, clearing, and title-only edits preserve each location"
+        }
+      ],
+      "steps": [
+        {
+          "action": "observe",
+          "check": {
+            "text": "Meeting room"
+          },
+          "narration": "The checklist is still at two items. Look for the Meeting room location on the Publish release row before making the change."
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Edit “Publish release”"
+          },
+          "check": {
+            "label": "Edit todo: Publish release",
+            "value": "Publish release"
+          },
+          "narration": "Open the editor on Publish release. It starts with the existing title, and the row shows a separate input for its location."
+        },
+        {
+          "action": "fill",
+          "target": {
+            "label": "Edit location: Publish release"
+          },
+          "value": "Online",
+          "check": {
+            "label": "Edit location: Publish release",
+            "value": "Online"
+          },
+          "narration": "Change the location to Online. The edit is still in the input field at this point, so check the table again after saving."
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Save “Publish release”"
+          },
+          "check": {
+            "text": "Online"
+          },
+          "narration": "Save the row. The location cell now reads Online, and the task still has its original title."
+        }
+      ]
+    },
+    {
+      "id": "complete",
+      "title": "Complete the first task",
+      "objective": "Verify that finishing Draft release notes leaves Publish release active.",
+      "requires": [
+        "edit"
+      ],
+      "tests": [
+        {
+          "file": "tests/e2e/todos.spec.js",
+          "match": "completion, global counts, mixed bulk state, and all filters"
+        }
+      ],
+      "steps": [
+        {
+          "action": "observe",
+          "check": {
+            "text": "2 items left"
+          },
+          "narration": "Both tasks still count as active. We will mark Draft release notes complete and keep Publish release on the checklist."
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "checkbox",
+            "name": "Mark “Draft release notes” as complete"
+          },
+          "check": {
+            "text": "1 item left"
+          },
+          "narration": "Mark Draft release notes complete. The remaining count drops to one. The release task is the only outstanding work."
+        },
+        {
+          "action": "observe",
+          "check": {
+            "role": "checkbox",
+            "name": "Mark “Publish release” as complete",
+            "checked": false
+          },
+          "narration": "Check the Publish release row. Its box is still unchecked, so the completion change applied to one task only."
+        }
+      ]
+    },
+    {
+      "id": "filter",
+      "title": "Compare active and completed views",
+      "objective": "Switch filters and show which task appears in each view.",
+      "requires": [
+        "complete"
+      ],
+      "tests": [
+        {
+          "file": "tests/e2e/todos.spec.js",
+          "match": "completion, global counts, mixed bulk state, and all filters"
+        }
+      ],
+      "steps": [
+        {
+          "action": "click",
+          "target": {
+            "role": "link",
+            "name": "Active"
+          },
+          "check": {
+            "text": "Publish release"
+          },
+          "narration": "Switch to Active. The next action is clear from the single visible task. Publish release still carries the Online location from our earlier edit."
+        },
+        {
+          "action": "observe",
+          "check": {
+            "text": "Online"
+          },
+          "narration": "The location is available in the filtered view too. Look at the same row before switching to the completed work.",
+          "recall": "edit.4"
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "link",
+            "name": "Completed"
+          },
+          "check": {
+            "text": "Draft release notes"
+          },
+          "narration": "Switch to Completed to inspect the other side of the same checklist. Draft release notes is the completed item."
+        },
+        {
+          "action": "observe",
+          "check": {
+            "text": "1 item left"
+          },
+          "narration": "The footer still says one item left while we are viewing completed work. The count describes the whole checklist."
+        }
+      ]
+    },
+    {
+      "id": "reload",
+      "title": "Check what survives a reload",
+      "objective": "Verify the completed view after reload and recover the active task and edited location from the same checklist.",
+      "requires": [
+        "filter"
+      ],
+      "tests": [
+        {
+          "file": "tests/e2e/todos.spec.js",
+          "match": "reload preserves ordered titles, completion, and route; hash Back/Forward restores filters"
+        },
+        {
+          "file": "tests/e2e/location.spec.js",
+          "match": "HTML-like locations remain literal on create, edit, and reload"
+        }
+      ],
+      "steps": [
+        {
+          "action": "reload",
+          "check": {
+            "text": "Draft release notes"
+          },
+          "narration": "Reload while Completed is selected. The notes are still visible afterward, so the new page recovered the completed item."
+        },
+        {
+          "action": "observe",
+          "check": {
+            "role": "checkbox",
+            "name": "Mark “Draft release notes” as active",
+            "checked": true
+          },
+          "narration": "Check the completion box after the reload. The notes are still marked complete."
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "link",
+            "name": "All"
+          },
+          "check": {
+            "text": "Publish release"
+          },
+          "narration": "Return to All to recover both views in one table. Publish release is still present."
+        },
+        {
+          "action": "observe",
+          "check": {
+            "text": "Online"
+          },
+          "narration": "Verify the older edit as well. The location still reads Online after the reload.",
+          "recall": "edit.4"
+        }
+      ]
+    },
+    {
+      "id": "clear",
+      "title": "Keep the remaining release work",
+      "objective": "Clear finished work while preserving the active release task and its edited location.",
+      "requires": [
+        "reload"
+      ],
+      "tests": [
+        {
+          "file": "tests/e2e/todos.spec.js",
+          "match": "clear completed removes hidden items, recovers focus, and final deletion restores empty state"
+        },
+        {
+          "file": "tests/e2e/location.spec.js",
+          "match": "filters, hidden bulk actions, clearing, and title-only edits preserve each location"
+        }
+      ],
+      "steps": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Clear completed"
+          },
+          "check": {
+            "text": "Publish release"
+          },
+          "narration": "Clear completed tasks. Publish release remains because it was kept active while the notes were marked complete."
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "link",
+            "name": "Completed"
+          },
+          "check": {
+            "text": "No todos here. A little breathing room."
+          },
+          "narration": "Check Completed again. This time the app shows the empty view, confirming the notes were removed."
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "link",
+            "name": "All"
+          },
+          "check": {
+            "text": "Online"
+          },
+          "narration": "Return to All for the final check. The remaining release task still has the Online location we set earlier.",
+          "recall": "edit.4"
+        }
+      ]
+    }
+  ]
+}

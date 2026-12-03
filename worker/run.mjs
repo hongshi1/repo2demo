@@ -138,7 +138,7 @@ async function captureWithDemovie(plan, origin) {
   plan.steps.forEach((step, index) => {
     if (step.action === 'reload') steps.push({ goto: plan.launch.path });
     else if (step.action === 'fill') steps.push({ fill: { ...step.target, value: step.value } });
-    else steps.push({ click: step.target });
+    else if (step.action === 'click') steps.push({ click: step.target });
     const { value, ...visibleCheck } = step.check;
     steps.push({ waitFor: visibleCheck }, { capture: 'step-' + (index + 1) });
   });
@@ -152,6 +152,46 @@ async function captureWithDemovie(plan, origin) {
   await writeJson('demovie-flow.json', flow);
 }
 
+async function perform(page, step, seconds, animated) {
+  let click = null;
+  if (step.action === 'reload') {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+  } else if (step.action !== 'observe') {
+    const target = locate(page, step.target);
+    if (!animated) {
+      if (step.action === 'fill') await target.fill(step.value, { timeout: 5000 });
+      else await target.click({ timeout: 5000 });
+    } else {
+      await target.scrollIntoViewIfNeeded({ timeout: 5000 });
+      if (step.action === 'click') await target.click({ trial: true, timeout: 5000 });
+      const bounds = await target.boundingBox();
+      if (!bounds) throw new Error('Step target is outside the browser viewport.');
+      const point = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+      await page.mouse.move(point.x, point.y, { steps: 22 });
+      await delay(300);
+      if (step.action === 'fill') {
+        await target.fill(step.value, { timeout: 5000 });
+      } else {
+        if (!await target.evaluate((element, p) => {
+          const hit = document.elementFromPoint(p.x, p.y);
+          return hit && element.contains(hit);
+        }, point)) throw new Error('The click target moved or is obstructed.');
+        await page.mouse.click(point.x, point.y);
+        click = { ...point, seconds: seconds() };
+      }
+    }
+  }
+  const confirmation = locate(page, step.check);
+  await confirmation.waitFor({ state: 'visible', timeout: 5000 });
+  const actual = step.check.checked !== undefined
+    ? await confirmation.isChecked()
+    : step.check.value !== undefined ? await confirmation.inputValue() : (await confirmation.textContent()).trim();
+  if (actual !== (step.check.checked ?? step.check.value ?? step.check.text)) {
+    throw new Error('Postcondition failed: ' + actual);
+  }
+  return { actual, click };
+}
+
 async function record(plan, origin, voices) {
   const browser = await chromium.launch({ channel: process.env.REPO2DEMO_BROWSER_CHANNEL || undefined });
   let context;
@@ -160,60 +200,42 @@ async function record(plan, origin, voices) {
     const size = { width: 1280, height: 720 };
     context = await browser.newContext({ viewport: size,
       recordVideo: { dir: join(out, 'raw'), size } });
-    await context.route('**/*', route => {
-      const url = new URL(route.request().url());
-      return url.origin === origin ? route.continue() : route.abort();
-    });
+    await restrictOrigin(context, origin);
     await context.addInitScript({
       content: 'document.addEventListener("DOMContentLoaded", ' + installCursor.toString() + ', {once:true});',
     });
     await context.tracing.start({ screenshots: true, snapshots: true });
+    let startUrl = origin + plan.launch.path;
+    if (plan.setup.length) {
+      const preparation = await browser.newContext({ viewport: size });
+      try {
+        await restrictOrigin(preparation, origin);
+        const page = await preparation.newPage();
+        await page.goto(startUrl);
+        for (const step of plan.setup) await perform(page, step, null, false);
+        startUrl = page.url();
+        await context.setStorageState(await preparation.storageState({ indexedDB: true }));
+      } finally {
+        await preparation.close();
+      }
+    }
     const clock = performance.now();
     const seconds = () => (performance.now() - clock) / 1000;
     const page = await context.newPage();
     const video = page.video();
-    await page.goto(origin + plan.launch.path, { waitUntil: 'domcontentloaded' });
+    await page.goto(startUrl, { waitUntil: 'domcontentloaded' });
     await mkdir(join(out, 'evidence'), { recursive: true });
     await delay(500);
     for (const [index, step] of plan.steps.entries()) {
       const start = seconds();
-      let click = null;
-      if (step.action === 'reload') {
-        await page.reload({ waitUntil: 'domcontentloaded' });
-      } else {
-        const target = locate(page, step.target);
-        await target.scrollIntoViewIfNeeded({ timeout: 5000 });
-        const bounds = await target.boundingBox();
-        if (!bounds) throw new Error('Step target is outside the browser viewport.');
-        if (step.action === 'click') await target.click({ trial: true, timeout: 5000 });
-        const point = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
-        await page.mouse.move(point.x, point.y, { steps: 22 });
-        await delay(300);
-        if (step.action === 'fill') {
-          await target.fill(step.value, { timeout: 5000 });
-        } else {
-          if (!await target.evaluate((element, p) => {
-            const hit = document.elementFromPoint(p.x, p.y);
-            return hit && element.contains(hit);
-          }, point)) throw new Error('The click target moved or is obstructed.');
-          await page.mouse.click(point.x, point.y);
-          click = { ...point, seconds: seconds() };
-        }
-      }
-      const confirmation = locate(page, step.check);
-      await confirmation.waitFor({ state: 'visible', timeout: 5000 });
-      const actual = step.check.value !== undefined
-        ? await confirmation.inputValue() : (await confirmation.textContent()).trim();
-      if (actual !== (step.check.value ?? step.check.text)) {
-        throw new Error('Postcondition failed for step ' + (index + 1) + ': ' + actual);
-      }
+      const { actual, click } = await perform(page, step, seconds, true);
       const confirmedAt = seconds();
       const screenshot = 'evidence/step-' + (index + 1) + '.png';
       await page.screenshot({ path: join(out, screenshot) });
       const voiceAt = seconds();
       await delay((voices[index].seconds + 0.28) * 1000);
       rows.push({ step: index + 1, action: step.action, start, click, confirmedAt, voiceAt,
-        captionEnd: voiceAt + voices[index].seconds, actual, screenshot, narration: step.narration });
+        captionEnd: voiceAt + voices[index].seconds, actual, check: step.check, screenshot, narration: step.narration });
       await writeJson('verification.json', { result: 'in_progress', steps: rows });
     }
     await delay(500);
@@ -231,6 +253,13 @@ async function record(plan, origin, voices) {
   }
 }
 
+async function restrictOrigin(context, origin) {
+  await context.route('**/*', route => {
+    const url = new URL(route.request().url());
+    return url.origin === origin ? route.continue() : route.abort();
+  });
+}
+
 async function exportTutorial(rows, voices) {
   const captions = rows.map(row => row.step + '\n' + timestamp(row.voiceAt) + ' --> '
     + timestamp(row.captionEnd) + '\n' + row.narration + '\n').join('\n');
@@ -245,7 +274,7 @@ async function exportTutorial(rows, voices) {
     args.push('-filter_complex', delays.join(';') + ';' + tracks + 'amix=inputs=' + rows.length
       + ':normalize=0,apad[narration]', '-map', '[narration]', '-c:a', 'aac', '-shortest');
   }
-  args.push('-map', '0:v', '-vf', 'subtitles=captions.srt', '-c:v', 'libx264', '-preset', 'fast',
+  args.push('-map', '0:v', '-vf', 'subtitles=captions.srt', '-r', '25', '-c:v', 'libx264', '-preset', 'fast',
     '-crf', '19', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', 'tutorial.mp4');
   await execute(ffmpeg, args, { cwd: out, limit: 120_000 });
   return audioAvailable;
@@ -266,12 +295,14 @@ try {
   const origin = 'http://127.0.0.1:' + port;
   app = spawn(process.execPath, [plan.entry, String(port)], {
     cwd: plan.repository, stdio: 'ignore', windowsHide: true,
-    env: Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-      /^(path|systemroot|windir|temp|tmp|lang)$/i.test(key))),
+    env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+      /^(path|systemroot|windir|temp|tmp|lang)$/i.test(key))), PORT: String(port) },
   });
   await waitForApp(origin + plan.launch.ready, app);
-  await progress('demovie_capture');
-  await captureWithDemovie(plan, origin);
+  if (!plan.chapter) {
+    await progress('demovie_capture');
+    await captureWithDemovie(plan, origin);
+  }
   const voices = await Promise.all(plan.steps.map(renderVoice));
   await progress('browser_replay');
   const rows = await record(plan, origin, voices);
