@@ -4,14 +4,18 @@ Repo2Demo turns a supported local Web application and a feature goal into a narr
 
 The included Config Studio application demonstrates saving a timeout or retry count and verifying it after a reload.
 
+[Watch the timeout tutorial](https://github.com/hongshi1/repo2demo/releases/download/v0.1.0/tutorial.mp4) · [Download the replay artifacts](https://github.com/hongshi1/repo2demo/releases/download/v0.1.0/Repo2Demo-demo-artifacts.zip)
+
+![Frame from the recorded tutorial after the Save settings click](examples/tutorial-preview.png)
+
 ## Run
 
 Requirements: Java 21, Maven 3.9+, Node 22.18+ or 24, and FFmpeg with libx264 and libass. Set `FFMPEG_BIN` if FFmpeg is outside PATH. On Windows the narration uses an installed System.Speech voice. On Linux and macOS install `espeak-ng` for narration. Set `REPO2DEMO_CAPTIONS_ONLY=1` for a silent video with captions.
 
 ```sh
 npm ci
-node node_modules/playwright/cli.js install chromium
-node node_modules/playwright-core/cli.js install chromium
+node node_modules/playwright/cli.js install --only-shell chromium
+node node_modules/playwright-core/cli.js install --only-shell chromium
 npm run build
 mvn -f backend/pom.xml package
 java -jar backend/target/repo2demo-0.1.0.jar
@@ -51,3 +55,5 @@ mvn -f backend/pom.xml package
 ```
 
 Repo2Demo uses the MIT-licensed demovie package, with attribution to its authors. Application orchestration, recording, evidence checks and the example application are maintained here.
+
+The v0.1.0 demo was tested on Windows through the Vue workbench for the timeout scenario and through the CLI for the retry scenario. An intentionally incorrect expected value stopped the run before MP4 export.
