@@ -1,0 +1,91 @@
+{
+  "repository": ".",
+  "launch": {
+    "entry": "examples/config-studio/server.mjs",
+    "ready": "/health",
+    "path": "/"
+  },
+  "scenarios": [
+    {
+      "id": "timeout",
+      "keywords": [
+        "timeout",
+        "超时"
+      ],
+      "title": "Set and verify a request timeout",
+      "steps": [
+        {
+          "action": "fill",
+          "target": {
+            "label": "Timeout (seconds)"
+          },
+          "value": "30",
+          "check": {
+            "label": "Timeout (seconds)",
+            "value": "30"
+          },
+          "narration": "Set the request timeout to thirty seconds."
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Save settings"
+          },
+          "check": {
+            "text": "Saved timeout: 30 seconds. Retries: 2."
+          },
+          "narration": "Click Save settings and check the saved value."
+        },
+        {
+          "action": "reload",
+          "check": {
+            "text": "Saved timeout: 30 seconds. Retries: 2."
+          },
+          "narration": "Reload the page. The thirty second timeout is still saved."
+        }
+      ]
+    },
+    {
+      "id": "retries",
+      "keywords": [
+        "retry",
+        "retries",
+        "重试"
+      ],
+      "title": "Set and verify retry attempts",
+      "steps": [
+        {
+          "action": "fill",
+          "target": {
+            "label": "Retry attempts"
+          },
+          "value": "3",
+          "check": {
+            "label": "Retry attempts",
+            "value": "3"
+          },
+          "narration": "Set the number of retry attempts to three."
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Save settings"
+          },
+          "check": {
+            "text": "Saved timeout: 15 seconds. Retries: 3."
+          },
+          "narration": "Click Save settings and confirm the retry count."
+        },
+        {
+          "action": "reload",
+          "check": {
+            "text": "Saved timeout: 15 seconds. Retries: 3."
+          },
+          "narration": "Reload the page. The workspace still shows three retries."
+        }
+      ]
+    }
+  ]
+}

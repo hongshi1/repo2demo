@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Config Studio</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:16px system-ui,sans-serif;color:#162738;background:#eaf0ee}
+header{padding:24px 6vw;background:#172f2f;color:#f5fcf7;font-weight:650;font-size:20px}
+main{max-width:720px;margin:48px auto;padding:32px 38px;background:#fff;border-radius:18px;border:1px solid #d6e2db}
+h1{font-size:38px;margin:0 0 8px;letter-spacing:-.03em}p{color:#52665e}
+form{display:grid;gap:14px;margin-top:22px}
+label{font-weight:650}input{padding:12px;border:1px solid #829e92;border-radius:8px;font:inherit}
+button{justify-self:start;background:#176a4f;color:white;border:0;padding:11px 18px;border-radius:8px;font:inherit;font-weight:650;cursor:pointer}
+output{display:block;margin-top:18px;color:#1c6049;min-height:26px}
+</style>
+</head>
+<body>
+<header>Config Studio</header>
+<main><h1>Request settings</h1><p>Configure the timeout and number of retry attempts for this workspace.</p>
+<form>
+<label for="timeout">Timeout (seconds)</label><input id="timeout" type="number" min="1" max="120" required>
+<label for="retries">Retry attempts</label><input id="retries" type="number" min="0" max="5" required>
+<button type="submit">Save settings</button>
+</form><output role="status"></output>
+</main>
+<script>
+const form = document.querySelector('form');
+const timeout = document.querySelector('#timeout');
+const retries = document.querySelector('#retries');
+const status = document.querySelector('output');
+function show(settings) {
+  status.textContent = 'Saved timeout: ' + settings.timeout + ' seconds. Retries: ' + settings.retries + '.';
+}
+const saved = JSON.parse(localStorage.getItem('settings') || 'null');
+timeout.value = saved?.timeout ?? 15;
+retries.value = saved?.retries ?? 2;
+if (saved) show(saved);
+form.addEventListener('submit', event => {
+  event.preventDefault();
+  const data = {timeout: Number(timeout.value), retries: Number(retries.value)};
+  localStorage.setItem('settings', JSON.stringify(data));
+  show(data);
+});
+</script>
+</body>
+</html>
