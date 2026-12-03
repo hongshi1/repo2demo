@@ -69,6 +69,37 @@ Run the media API acceptance script with `python scripts/check-video-analysis.py
 against a running server using the released timeout tutorial. The
 [acceptance notes](docs/video-agent-scope.md) describe the fixtures and show which paths were exercised.
 
+### Cut a tutorial from its evidence
+
+After indexing finishes, open **分析视频** and search for a step such as “request timeout”. Add the
+matching passages to the timeline, or filter the catalog by speech, subtitle or on-screen text.
+Use **定位片段** to review the source, edit the time bounds, and move clips into playback order.
+Save the draft and select **导出成片** to preview or download the MP4 and its JSON evidence manifest.
+**打开上次分析的视频** restores the last indexed video in this browser.
+
+Each video has one shared draft with a revision number. Saving checks the previous revision so two
+open tabs cannot overwrite each other's work. Each clip must overlap its indexed evidence. The editor
+accepts up to 24 clips and 300 seconds of source material per draft. Export uses the saved order and
+keeps the source audio when present. The manifest lists the source and output time ranges in seconds,
+the evidence ID and its original text for every clip. Output times follow the 25 fps frame clock.
+Published exports have revision-specific URLs and remain available after the draft changes.
+
+The [7.92-second edit](examples/evidence-cut/highlights.mp4) shows the recorded Save action and
+the subsequent confirmation. Its [manifest](examples/evidence-cut/manifest.json) maps both clips
+back to their original speech and timestamps.
+
+| Method | Path (relative to `/api/video/{id}`) | Request or response |
+| --- | --- | --- |
+| GET | `/cut` | Current revision, ordered clips, indexed evidence and source duration |
+| PUT | `/cut` | Send `{"revision":0,"clips":[{"evidenceId":"E0001","start":0.2,"end":1.5}]}` using times and an ID from the current index |
+| POST | `/cut/export` | Send the saved `revision`; receive the MP4 and manifest URLs |
+| GET | `/cut/exports/{revision}/video.mp4`, `/cut/exports/{revision}/manifest.json` | Download a completed revision; the MP4 supports HTTP range requests |
+
+HTTP 409 indicates a stale revision, a conflicting in-flight edit/render, or an index/draft that is
+not ready. HTTP 429 means both render slots in the serving JVM are busy. Drafts and exports live in
+the video's shared media directory. Run deployments on a filesystem that supports file locks and
+atomic renames.
+
 ### Run an independent video worker
 
 The default run command works on one machine without infrastructure. To separate the web API and video
@@ -113,6 +144,22 @@ npm test
 npm run build
 mvn -f backend/pom.xml package
 ```
+
+Run `python -m unittest discover -s media/tests -v` with NumPy, OpenCV and imageio-ffmpeg installed.
+After building the Vue client and installing Playwright Chromium, run
+`node scripts/check-cut-editor.mjs` to exercise editing, two-tab conflicts and export retries in a
+browser. To verify the real API, run the following against a local server with media engines installed:
+
+```sh
+python scripts/check-video-analysis.py tutorial.mp4 captions.srt --check-cut
+```
+
+Use the released timeout tutorial or record the included timeout scenario. The script creates a
+fresh test upload, verifies chunk integrity, queries its ASR/OCR/subtitle index, exercises concurrent
+edits, downloads two export revisions and decodes their frames. When the server uses
+`scripts/mock-claim-provider.py`, add `--check-model-fixture` to check the supported claim and its
+citations. The **Verify** GitHub Actions workflow runs the offline regression suite on changes. Its
+manual dispatch also records and analyzes a fresh walkthrough before running the API acceptance.
 
 Repo2Demo uses the MIT-licensed demovie package, with attribution to its authors. Application orchestration, recording, evidence checks and the example application are maintained here.
 

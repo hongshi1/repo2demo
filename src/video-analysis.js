@@ -1,4 +1,5 @@
 import { computed, onUnmounted, ref } from 'vue';
+import CutEditor from './cut-editor.js';
 
 async function request(url, options) {
   const method = options?.method ?? 'GET';
@@ -28,6 +29,7 @@ const jsonBody = (value) => ({ method: 'POST', headers: { 'Content-Type': 'appli
   body: JSON.stringify(value) });
 
 export default {
+  components: { CutEditor },
   setup() {
     const file = ref(null);
     const captions = ref(null);
@@ -39,6 +41,8 @@ export default {
     const percent = ref(0);
     const busy = ref(false);
     const querying = ref(false);
+    const lastVideo = ref(localStorage.getItem('repo2demo:last-analyzed'));
+    const cutDirty = ref(false);
     const route = computed(() => video.value ? '/api/video/' + video.value.id : '');
     const labels = { queued: '等待解析', probing: '读取视频', extracting: '提取语音与画面文字',
       indexing: '构建证据索引', archiving: '归档视频证据', done: '视频证据就绪',
@@ -46,10 +50,33 @@ export default {
     let timer;
 
     async function refresh() {
-      video.value = await request(route.value);
+      const activeRoute = route.value;
+      const updated = await request(activeRoute);
+      if (route.value !== activeRoute) return;
+      video.value = updated;
+      if (video.value.stage === 'done') {
+        lastVideo.value = video.value.id;
+        localStorage.setItem('repo2demo:last-analyzed', video.value.id);
+      }
       if (!['done', 'failed', 'interrupted'].includes(video.value.stage)) {
         timer = setTimeout(() => refresh().catch(showError), 800);
       }
+    }
+
+    function canSwitchVideo() {
+      return !cutDirty.value || window.confirm('离开当前视频会丢弃尚未保存的剪辑，继续吗？');
+    }
+
+    async function reopen() {
+      if (busy.value || !lastVideo.value || !canSwitchVideo()) return;
+      clearTimeout(timer);
+      busy.value = true;
+      result.value = null;
+      error.value = '';
+      video.value = { id: lastVideo.value };
+      try { await refresh(); }
+      catch (reason) { showError(reason); }
+      finally { busy.value = false; }
     }
 
     function showError(reason) {
@@ -57,13 +84,14 @@ export default {
     }
 
     async function upload() {
-      if (!file.value || busy.value) return;
+      if (!file.value || busy.value || !canSwitchVideo()) return;
       const source = file.value;
       const subtitle = captions.value;
       busy.value = true;
       error.value = '';
       percent.value = 0;
       result.value = null;
+      video.value = null;
       clearTimeout(timer);
       try {
         const subtitleHash = subtitle ? await checksum(subtitle) : '-';
@@ -127,19 +155,24 @@ export default {
       querying.value = true;
       result.value = null;
       error.value = '';
+      const activeRoute = route.value;
       try {
-        result.value = await request(route.value + '/query', jsonBody({ question: question.value }));
-      } catch (reason) { showError(reason); }
+        const answer = await request(activeRoute + '/query', jsonBody({ question: question.value }));
+        if (route.value === activeRoute) result.value = answer;
+      } catch (reason) { if (route.value === activeRoute) showError(reason); }
       finally { querying.value = false; }
     }
 
     function seek(time) {
-      if (player.value) player.value.currentTime = time;
+      if (player.value) {
+        player.value.currentTime = time;
+        player.value.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
     }
 
     onUnmounted(() => clearTimeout(timer));
     return { file, captions, video, player, question, result, error, percent, busy, querying,
-      route, labels, upload, resume, search, seek };
+      route, labels, upload, resume, search, seek, cutDirty, lastVideo, reopen };
   },
   template: /* html */ `
     <form @submit.prevent="upload">
@@ -150,6 +183,8 @@ export default {
       <input id="analyze-srt" type="file" accept=".srt"
         :disabled="busy" @change="captions = $event.target.files[0]">
       <button :disabled="busy">{{ busy ? '上传中 ' + percent + '%' : '上传并提取证据' }}</button>
+      <button v-if="lastVideo && (!video || video.id !== lastVideo || video.stage !== 'done')"
+        type="button" class="cut-secondary reopen-video" :disabled="busy" @click="reopen">打开上次分析的视频</button>
     </form>
     <p v-if="error" role="alert">{{ error }}</p>
     <section v-if="video" aria-live="polite">
@@ -157,7 +192,7 @@ export default {
       <p v-if="video.progress?.error">{{ video.progress.error }}</p>
       <button v-if="['failed', 'interrupted', 'queued'].includes(video.stage)" @click="resume">继续分析</button>
       <template v-if="video.stage === 'done'">
-        <video ref="player" controls :src="route + '/files/video.mp4'"></video>
+        <video ref="player" controls aria-label="原片" :src="route + '/files/video.mp4'"></video>
         <p>语音 {{ video.sourceCounts.asr }} 段 · 字幕 {{ video.sourceCounts.subtitle }} 段 · 画面文字 {{ video.sourceCounts.ocr }} 段</p>
         <a :href="route + '/files/video-context.json'" download>下载 VideoContext</a>
         <form @submit.prevent="search">
@@ -175,13 +210,15 @@ export default {
             <span>（{{ assertion.citations.join('、') }}）</span>
           </li>
         </ul>
-        <ol v-if="result?.claims.length" class="video-claims">
+        <ol v-if="result?.claims?.length" class="video-claims">
           <li v-for="claim in result.claims" :key="claim.evidence_id">
             <button @click="seek(claim.start)">{{ claim.start.toFixed(1) }} 秒</button>
             <span>{{ claim.evidence_id }} · {{ claim.source }}</span> {{ claim.quote }}
             <a v-if="claim.frame" :href="route + '/' + claim.frame">查看画面</a>
           </li>
         </ol>
+        <cut-editor :key="video.id" :route="route" :claims="result?.claims || []"
+          @seek="seek" @dirty-change="cutDirty = $event" />
       </template>
     </section>
   `,

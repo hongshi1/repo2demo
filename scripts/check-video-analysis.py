@@ -5,9 +5,12 @@ import hashlib
 import json
 from pathlib import Path
 import struct
+import subprocess
+import sys
 from time import monotonic, sleep
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from uuid import uuid4
 
 
 def call(base, path, method="GET", data=None, headers=None, expected=200):
@@ -32,6 +35,10 @@ def main():
     parser.add_argument("srt", type=Path)
     parser.add_argument("--base", default="http://127.0.0.1:8080")
     parser.add_argument("--marker", default="", help="Keep each run independent by tagging the MP4 free-space box")
+    parser.add_argument("--check-cut", action="store_true",
+                        help="Also save and export rough cuts using a unique test upload for this run")
+    parser.add_argument("--check-model-fixture", action="store_true",
+                        help="Check the mock claim provider's accepted timeout and rejected unsupported citation")
     args = parser.parse_args()
     base = args.base.rstrip("/")
     original = args.mp4.read_bytes()
@@ -40,6 +47,8 @@ def main():
     marker = args.marker.encode("utf-8")
     if len(marker) > 128:
         parser.error("--marker must be 128 UTF-8 bytes or fewer")
+    if args.check_cut:
+        marker += b"/cut-" + uuid4().hex.encode("ascii")
     data = original + struct.pack(">I4s", size, b"free") + marker + b"\0" * (size - 8 - len(marker))
     json_headers = {"Content-Type": "application/json"}
 
@@ -101,13 +110,27 @@ def main():
     assert result["claims"] and result["trace"][-1]["role"] == "critic"
     assert any("30" in row["quote"] or "thirty" in row["quote"].lower() for row in result["claims"]), result
     assert all(0 <= row["start"] < row["end"] <= status["duration"] + 0.5 for row in result["claims"])
+    if args.check_model_fixture:
+        assert result.get("modelStatus") == "reviewed", result
+        assertions = result.get("assertions", [])
+        assert len(assertions) == 1, assertions
+        assertion = assertions[0]
+        assert assertion["statement"] == "The request timeout is 30 seconds." and assertion["verdict"] == "supported"
+        known_ids = {row["evidence_id"] for row in result["claims"]}
+        assert assertion["citations"] and set(assertion["citations"]) <= known_ids, assertion
     source_frame = next(row["frame"] for row in result["claims"] if row["frame"])
     assert call(base, route + "/" + source_frame).startswith(b"\xff\xd8")
     ranged = call(base, route + "/files/video.mp4", headers={"Range": "bytes=0-63"}, expected=206)
     assert ranged == data[:64]
-    print(json.dumps({"video": job_id, "stages": status["sourceCounts"],
-                      "retrieval": result["retrieval"], "claims": len(result["claims"]),
-                      "resumable_parts": len(chunks), "idempotency": "verified"}))
+    report = {"video": job_id, "stages": status["sourceCounts"], "retrieval": result["retrieval"],
+              "claims": len(result["claims"]), "resumable_parts": len(chunks), "idempotency": "verified"}
+    if args.check_model_fixture:
+        report["modelStatus"] = result["modelStatus"]
+        report["supportedAssertions"] = len(result["assertions"])
+    print(json.dumps(report), flush=True)
+    if args.check_cut:
+        subprocess.run([sys.executable, str(Path(__file__).with_name("check-video-cut.py")),
+                        job_id, "--base", base], check=True)
 
 
 if __name__ == "__main__":

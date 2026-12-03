@@ -12,3 +12,17 @@ Repo2Demo 提供两条入口。录制教程根据本地应用的可重放场景�
 | 限流和退避 | Redis 使用服务器时间原子计算令牌。连续创建上传时第 9 次触发 429。本地 OpenAI 兼容夹具依次返回 429、503、200，LangChain4j 调用方在约 0.34 秒与 0.64 秒后重试。另一次复核调用完成后，程序拦截了不存在的证据引用。 |
 
 长视频测试使用重复的真实录制片段。1 GiB 测试核查传输和恢复，该文件的画面时长保持原样。模型接口记录来自本地故障注入夹具。
+
+## 如何复测
+
+| 路径 | 代码入口 | 可重复执行的检查 |
+| --- | --- | --- |
+| 从本地应用录制教程 | `worker/plan.mjs`、`worker/run.mjs` | `npm run demo` 生成真实操作录屏，`runs/cli/verification.json` 记录每步的预期校验结果与截图。 |
+| Agent 核验与多模态索引 | `media/analyze.py`、`media/media.py`、`VideoClaims.java` | 用超时配置教程运行 `scripts/check-video-analysis.py`，检查 ASR、字幕、OCR、可回看的截图和可追溯引用。配置本地模型夹具后可加 `--check-model-fixture`。 |
+| 混合检索、预算与检查点 | `media/retrieval.py`、`media/analyze.py` | `media/tests/test_evidence.py` 检查 RRF、重复证据的预算、相隔一分钟的画面以及视觉提取失败后的音频检查点复用。通过环境变量指定本地 Sentence Transformers 权重可复测真实向量检索。 |
+| 分布式调度、内容去重 | `VideoBroker.java`、`VideoJobLedger.java`、`VideoAdmission.java` | 按 README 启动 RocketMQ、MySQL、Redis 和两个 Java 进程。对该实例运行视频验收脚本可检查重复上传是否返回同一 ID，结合 MySQL 任务尝试次数核对执行次数。 |
+| 续传与完整性 | `VideoUploads.java` | 常规视频脚本测试坏分片、重复分片、续传和范围读取。`scripts/check-large-upload.py` 使用单独的大文件传输用例。 |
+| 限流与模型重试 | `VideoAdmission.java`、`VideoClaims.java` | 启用 Redis 后连续创建上传以观察 429。本地模型夹具依次注入 429、503，并在草稿和复核中引用一个不存在的 ID，用 `--check-model-fixture` 核对最终只保留一条有依据的结论。 |
+| 从证据到成片 | `src/cut-editor.js`、`VideoCuts.java`、`media/render_cut.py` | 视频验收脚本加 `--check-cut`，会并发保存同一份草稿、导出两个版本、检查旧链接并解码全部输出帧。浏览器脚本和媒体回归另测编辑冲突、音画顺序与静音素材。 |
+
+完整的本地单机复测用浏览器重新录制了 Config Studio 的三个操作。16.92 秒的录屏提取出 4 段语音、3 段字幕和 5 段画面文字。实际查询使用 BM25 与 all-MiniLM-L6-v2 向量，模型协议使用本地故障夹具。两次并发保存只有一次成功，两个顺序不同的短片均完成下载与解码。上表的双进程、长视频和 GiB 级结果来自前述分布式验收。

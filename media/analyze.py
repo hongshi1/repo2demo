@@ -87,6 +87,10 @@ def index_video(folder, settings, reuse=True):
     }
     signatures = {"audio": f"asr-window-v1/{settings.asr_model}",
                   "visual": f"scene-ocr-v3/{settings.frame_interval}/{settings.max_frames}"}
+    if not settings.enable_asr:
+        signatures["audio"] += "/disabled"
+    if not settings.enable_ocr:
+        signatures["visual"] += "/disabled"
     evidence = {}
     failures = {}
     progress("extracting")
@@ -166,22 +170,27 @@ def answer(folder, question, budget):
     trace.append({"role": "executor", "operation": "retrieve", "candidates": len(hits)})
     packed, cost = pack_evidence(hits, budget)
     speech = next((e for e in packed if e["source"] in {"asr", "subtitle"}), None)
-    if speech and mode == "search" and not any(e["source"] == "ocr" for e in packed):
+    if speech and mode == "search":
         seed = speech
         terms_to_recheck = terms & set(tokenize(seed["text"]))
-        supplemental = [item for item in rows if item["source"] == "ocr"
-                        and item["start"] <= seed["end"] + 4
-                        and item["end"] >= seed["start"] - 4
-                        and terms_to_recheck & set(tokenize(item["text"]))]
-        if not supplemental and budget - cost >= 60:
-            supplemental = verify_frames(folder, seed, ctx["metadata"]["duration"], terms_to_recheck, tokenize)
-            rows = rows + supplemental
-            trace.append({"role": "executor", "operation": "targeted_frame_ocr", "frames": len(supplemental)})
-        supplement, added_cost = pack_evidence(supplemental[:8], budget - cost)
-        packed += supplement
-        cost += added_cost
-        trace.append({"role": "executor", "operation": "nearby_source_retrieval",
-                      "evidence_ids": [item["id"] for item in supplement]})
+
+        def matches_scene(item):
+            return (item["source"] == "ocr" and item["start"] <= seed["end"] + 4
+                    and item["end"] >= seed["start"] - 4
+                    and bool(terms_to_recheck & set(tokenize(item["text"]))))
+
+        if not any(matches_scene(item) for item in packed):
+            nearby = [item for item in rows if matches_scene(item)]
+            if not nearby and terms_to_recheck and budget - cost >= 60:
+                nearby, examined = verify_frames(folder, seed, ctx["metadata"]["duration"], terms_to_recheck, tokenize)
+                rows = rows + nearby
+                trace.append({"role": "executor", "operation": "targeted_frame_ocr",
+                              "frames": examined, "matched": len(nearby)})
+            supplement, added_cost = pack_evidence(nearby[:8], budget - cost)
+            packed += supplement
+            cost += added_cost
+            trace.append({"role": "executor", "operation": "nearby_source_retrieval",
+                          "evidence_ids": [item["id"] for item in supplement]})
     by_id = {source["id"]: source for source in rows}
     verified = []
     # Reserve visible space for successful supplemental evidence even when the initial retrieval was full.

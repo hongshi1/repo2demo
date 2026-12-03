@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "videoId": "592eddbeae3c40e61e96e8fdcfaa629511d6df008d310c8e8a88f8f1130842e7",
+  "revision": 3,
+  "fps": 25,
+  "duration": 7.92,
+  "hasAudio": true,
+  "clips": [
+    {
+      "evidenceId": "E0005",
+      "source": "asr",
+      "text": "Click save settings and check the saved value.",
+      "start": 5.49,
+      "end": 9.84,
+      "outputStart": 0.0,
+      "outputEnd": 4.36
+    },
+    {
+      "evidenceId": "E0011",
+      "source": "asr",
+      "text": "The 30 second time out is still saved.",
+      "start": 11.93,
+      "end": 15.48,
+      "outputStart": 4.36,
+      "outputEnd": 7.92
+    }
+  ]
+}

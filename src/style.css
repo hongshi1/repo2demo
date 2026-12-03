@@ -11,3 +11,51 @@ nav{display:flex;flex-wrap:wrap;gap:12px;font-size:14px}
 .modes{margin-bottom:18px}.modes button[aria-pressed=false]{background:#e1ebe4;color:#21513f}
 input[type=file]{display:block;width:100%;margin-bottom:12px}
 .video-claims li{padding:6px 0}.video-claims li span{color:#50655c;padding:0 8px}
+
+.cut-editor { margin-top: 28px; padding-top: 22px; border-top: 2px solid #d4e2da; }
+.cut-heading, .cut-query, .cut-tools, .cut-trim, .cut-actions, .cut-buttons {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.cut-heading, .cut-query { justify-content: space-between; }
+.cut-editor h2, .cut-heading p { margin: 0; }
+.cut-editor h3 { margin: 0 0 10px; font-size: 17px; }
+.cut-editor button, .reopen-video { padding: 7px 12px; cursor: pointer; font-size: 14px; }
+.cut-editor button:disabled { cursor: default; }
+.cut-secondary { background: #e7efea; color: #174f3c; }
+.cut-remove { background: #f6ece8; color: #7b3d2d; }
+.reopen-video { margin-left: 8px; }
+.cut-fields { min-width: 0; margin: 22px 0 0; padding: 0; border: 0; }
+.cut-fields legend { margin-bottom: 8px; padding: 0; font-size: 17px; font-weight: 700; }
+.cut-tools, .cut-trim { align-items: end; }
+.cut-tools label, .cut-trim label { margin: 0; font-size: 13px; color: #425d52; }
+.cut-tools input, .cut-tools select, .cut-trim input {
+  display: block; width: 100%; min-width: 0; margin-top: 4px; padding: 7px 9px;
+  border: 1px solid #8fa99c; border-radius: 6px; background: #fff; color: #182c2a; font: inherit;
+}
+.cut-tools label:first-child { flex: 1 1 190px; }
+.cut-tools label:last-child { flex: 0 1 135px; }
+.cut-trim input { width: 105px; }
+.cut-query { margin-top: 10px; padding: 10px; background: #eff5f1; border-radius: 8px; font-size: 14px; }
+.cut-source-list, .cut-timeline { padding: 0; list-style: none; }
+.cut-source-list { max-height: 360px; overflow: auto; margin: 10px 0; }
+.cut-source-list li {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  border-bottom: 1px solid #dbe5de; padding: 8px 0; margin: 0;
+}
+.cut-source-list li > div:first-child { flex: 1 1 220px; min-width: 0; }
+.cut-source-list p, .cut-timeline p { margin: 4px 0; overflow-wrap: anywhere; }
+.cut-meta, .cut-muted { color: #496254; font-size: 13px; }
+.cut-timeline li { border: 1px solid #d2dfd7; border-left: 3px solid #54876d; border-radius: 8px; padding: 12px; }
+.cut-timeline p { margin: 6px 0 9px; }
+.cut-fields > p:first-of-type { margin-top: 0; }
+.cut-actions { margin-top: 12px; }
+.cut-error { color: #8e3429; }
+.cut-notice { color: #275d45; }
+.cut-export { margin-top: 16px; }
+.cut-export nav { margin-top: 8px; }
+@media (max-width: 540px) {
+  main { padding: 24px 12px; }
+  form, section { padding: 14px; }
+  .cut-trim input { width: 90px; }
+  .reopen-video { margin: 8px 0 0; }
+}

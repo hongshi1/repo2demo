@@ -179,6 +179,7 @@ def verify_frames(folder, seed, duration, terms, tokenize):
     cap = open_video(folder / "video.mp4")
     ocr = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1)
     results = []
+    examined = 0
     try:
         midpoint = (seed["start"] + seed["end"]) / 2
         for second in sorted({round(max(0, min(duration - 0.2, midpoint + delta)), 1)
@@ -186,6 +187,7 @@ def verify_frames(folder, seed, duration, terms, tokenize):
             image = read_frame(cap, second)
             if image is None:
                 continue
+            examined += 1
             content = ocr_text(ocr, image)
             if not set(tokenize(content)) & terms:
                 continue
@@ -196,7 +198,7 @@ def verify_frames(folder, seed, duration, terms, tokenize):
                             "start": second, "end": min(duration, second + 0.2), "frame": relative})
     finally:
         cap.release()
-    return results
+    return results, examined
 
 
 def build_context(meta, audio, visual):

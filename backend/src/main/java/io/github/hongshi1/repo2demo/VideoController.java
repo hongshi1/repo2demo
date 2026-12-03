@@ -31,6 +31,7 @@ public class VideoController {
     private final VideoJobLedger ledger;
     private final VideoObjectStore objects;
     private final VideoClaims claims;
+    private final VideoCuts cuts;
     private final ExecutorService jobs = new ThreadPoolExecutor(
             1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(4));
     private final Set<String> active = ConcurrentHashMap.newKeySet();
@@ -53,6 +54,9 @@ public class VideoController {
         this.ledger = ledger;
         this.objects = objects;
         this.claims = claims;
+        this.cuts = new VideoCuts(json, (source, plan, work, output) ->
+                execute("media/render_cut.py", List.of("--source", source.toString(), "--plan", plan.toString(),
+                        "--output", output.toString()), work.resolve("render-output.log"), work.resolve("render-error.log"), 600));
     }
 
     @PostConstruct
@@ -148,6 +152,28 @@ public class VideoController {
     public ResponseEntity<FileSystemResource> frame(@PathVariable String id, @PathVariable String name) {
         if (!name.matches("(?:[0-9]{5}|verify-[0-9]{6})\\.jpg")) throw new ResponseStatusException(NOT_FOUND);
         return resource(uploads.videoFolder(id).resolve("frames").resolve(name), "image/jpeg");
+    }
+
+    @GetMapping("/{id}/cut")
+    public VideoCuts.View cut(@PathVariable String id) throws IOException {
+        return cuts.view(uploads.videoFolder(id));
+    }
+
+    @PutMapping(value = "/{id}/cut", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public VideoCuts.View saveCut(@PathVariable String id, @RequestBody JsonNode request) throws IOException {
+        return cuts.save(uploads.videoFolder(id), request);
+    }
+
+    @PostMapping(value = "/{id}/cut/export", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public VideoCuts.Export exportCut(@PathVariable String id, @RequestBody JsonNode request) throws IOException {
+        return cuts.export(uploads.videoFolder(id), request);
+    }
+
+    @GetMapping("/{id}/cut/exports/{revision}/{name}")
+    public ResponseEntity<FileSystemResource> cutArtifact(@PathVariable String id, @PathVariable long revision,
+                                                          @PathVariable String name) {
+        Path artifact = cuts.artifact(uploads.videoFolder(id), revision, name);
+        return resource(artifact, name.equals("video.mp4") ? "video/mp4" : "application/json");
     }
 
     @PostMapping(value = "/{id}/query", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -275,7 +301,12 @@ public class VideoController {
 
     private void execute(List<String> arguments, Path stdout, Path stderr, long timeout)
             throws IOException, InterruptedException {
-        List<String> command = new ArrayList<>(List.of(python, "-X", "utf8", "media/analyze.py"));
+        execute("media/analyze.py", arguments, stdout, stderr, timeout);
+    }
+
+    private void execute(String script, List<String> arguments, Path stdout, Path stderr, long timeout)
+            throws IOException, InterruptedException {
+        List<String> command = new ArrayList<>(List.of(python, "-X", "utf8", script));
         command.addAll(arguments);
         Process child = new ProcessBuilder(command).directory(project.toFile())
                 .redirectOutput(stdout.toFile()).redirectError(stderr.toFile()).start();
