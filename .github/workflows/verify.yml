@@ -43,12 +43,13 @@ jobs:
           REPO2DEMO_MODEL_NAME: fixture
           REPO2DEMO_MODEL_KEY: local-test
         run: |
-          npm run demo
           python -u scripts/mock-claim-provider.py > provider.log 2>&1 &
           provider=$!
           java -jar backend/target/repo2demo-*.jar > application.log 2>&1 &
           server=$!
           trap 'kill "$server" "$provider" 2>/dev/null || true' EXIT
           curl --retry 20 --retry-connrefused --retry-delay 1 --fail --silent --output /dev/null http://127.0.0.1:8080/
-          python scripts/check-video-analysis.py runs/cli/tutorial.mp4 runs/cli/captions.srt --check-cut --check-model-fixture
+          python scripts/check-recording-analysis.py > recording-result.json
+          run_id=$(python -c "import json; print(json.load(open('recording-result.json'))['runId'])")
+          python scripts/check-video-analysis.py "runs/$run_id/tutorial.mp4" "runs/$run_id/captions.srt" --check-cut --check-model-fixture
           python -c "import json; codes=[json.loads(line)['status'] for line in open('provider.log')]; assert codes[:4] == [429,503,200,200], codes"

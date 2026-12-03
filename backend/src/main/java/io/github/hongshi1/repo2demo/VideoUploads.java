@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.io.*;
+import java.nio.channels.FileChannel;
 import java.nio.file.*;
 import java.security.*;
 import java.util.*;
@@ -144,21 +145,9 @@ final class VideoUploads {
                         }
                     }
                 }
-                byte[] videoHash = hash.digest();
                 Path captions = directory.resolve("captions.srt");
-                byte[] subtitleHash = Files.isRegularFile(captions) ? digest().digest(Files.readAllBytes(captions)) : new byte[0];
-                MessageDigest key = digest();
-                key.update(videoHash);
-                String videoId = hex(key.digest(subtitleHash));
-                // A separate lock protects commits from different upload sessions of the same input.
-                synchronized (videos) {
-                    Path dest = Files.createDirectories(videos.resolve(videoId));
-                    if (!Files.exists(dest.resolve("input.json"))) {
-                        move(assembled, dest.resolve("video.mp4"));
-                        if (subtitleHash.length > 0) Files.copy(captions, dest.resolve("captions.srt"), StandardCopyOption.REPLACE_EXISTING);
-                        writeJson(dest, "input.json", Map.of("upload", status.input(), "sha256", hex(videoHash)));
-                    }
-                }
+                byte[] subtitles = Files.isRegularFile(captions) ? Files.readAllBytes(captions) : new byte[0];
+                String videoId = publish(assembled, hash.digest(), subtitles, status.input());
                 writeJson(directory, "complete.json", Map.of("videoId", videoId));
                 admission.clearReceipts(id);
                 for (Part part : status.received()) {
@@ -170,6 +159,75 @@ final class VideoUploads {
                 Files.deleteIfExists(assembled);
             }
         }
+    }
+
+    String importRecording(Path run) throws IOException {
+        String runId = run.getFileName().toString();
+        Path source = run.resolve("tutorial.mp4");
+        Path captions = run.resolve("captions.srt");
+        if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isRegularFile(captions, LinkOption.NOFOLLOW_LINKS)) {
+            throw new ResponseStatusException(CONFLICT, "The verified video and subtitles are required.");
+        }
+        long size = Files.size(source);
+        long subtitleSize = Files.size(captions);
+        if (size < 1 || size > MAX_VIDEO_BYTES || subtitleSize < 1 || subtitleSize > MAX_SUBTITLE_BYTES) {
+            throw new ResponseStatusException(UNPROCESSABLE_ENTITY, "The recording files exceed the supported size limits.");
+        }
+        synchronized (lock(runId)) {
+            Path receipt = run.resolve("analysis.json");
+            if (Files.isRegularFile(receipt, LinkOption.NOFOLLOW_LINKS)) {
+                String id = json.readTree(receipt.toFile()).path("id").asText();
+                if (id.matches("[a-f0-9]{64}") && Files.isRegularFile(videos.resolve(id).resolve("input.json"))) return id;
+            }
+            Path staged = Files.createTempFile(uploads, "recording-", ".tmp");
+            try {
+                byte[] subtitles = Files.readAllBytes(captions);
+                MessageDigest hash = digest();
+                try (var in = new DigestInputStream(Files.newInputStream(source), hash)) {
+                    if (Files.copy(in, staged, StandardCopyOption.REPLACE_EXISTING) != size) {
+                        throw new IOException("Recording size changed while importing.");
+                    }
+                }
+                Receipt input = new Receipt("tutorial.mp4", size, Math.toIntExact((size + CHUNK_BYTES - 1) / CHUNK_BYTES));
+                String id = publish(staged, hash.digest(), subtitles, input);
+                Path origins = Files.createDirectories(videos.resolve(id).resolve("recordings"));
+                writeJson(origins, runId + ".json", Map.of("runId", runId));
+                writeJson(run, "analysis.json", Map.of("id", id));
+                return id;
+            } finally {
+                Files.deleteIfExists(staged);
+            }
+        }
+    }
+
+    List<String> recordings(Path folder) throws IOException {
+        Path origins = folder.resolve("recordings");
+        if (!Files.isDirectory(origins)) return List.of();
+        try (var files = Files.list(origins)) {
+            return files.map(path -> path.getFileName().toString())
+                    .filter(name -> name.endsWith(".json"))
+                    .map(name -> name.substring(0, name.length() - 5)).sorted().toList();
+        }
+    }
+
+    private String publish(Path staged, byte[] videoHash, byte[] subtitles, Receipt input) throws IOException {
+        MessageDigest key = digest();
+        key.update(videoHash);
+        String id = hex(key.digest(subtitles.length == 0 ? new byte[0] : digest().digest(subtitles)));
+        // All publishers sharing the media volume commit input.json only after both media files are complete.
+        synchronized (videos) {
+            try (var channel = FileChannel.open(videos.resolve(".publish.lock"),
+                    StandardOpenOption.CREATE, StandardOpenOption.WRITE); var ignored = channel.lock()) {
+                Path dest = Files.createDirectories(videos.resolve(id));
+                if (!Files.isRegularFile(dest.resolve("input.json"))) {
+                    move(staged, dest.resolve("video.mp4"));
+                    if (subtitles.length > 0) Files.write(dest.resolve("captions.srt"), subtitles);
+                    writeJson(dest, "input.json", Map.of("upload", input, "sha256", hex(videoHash)));
+                }
+            }
+        }
+        return id;
     }
 
     Path videoFolder(String id) {

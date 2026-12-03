@@ -4,6 +4,9 @@ Repo2Demo records narrated walkthroughs of supported local web applications and 
 
 The included Config Studio application demonstrates saving a timeout or retry count and verifying it after a reload.
 
+The [Video Agent data flow](docs/video-dataflow.md) traces a recording from goal planning through
+browser verification, indexing, source-grounded answers and revisioned video editing.
+
 [Watch the timeout tutorial](https://github.com/hongshi1/repo2demo/releases/download/v0.1.0/tutorial.mp4) · [Download the replay artifacts](https://github.com/hongshi1/repo2demo/releases/download/v0.1.0/Repo2Demo-demo-artifacts.zip)
 
 ![Frame from the recorded tutorial after the Save settings click](examples/tutorial-preview.png)
@@ -51,6 +54,9 @@ The launch manifest records the entry script hash and the current Git revision w
 Install the local media dependencies with `python -m pip install -r media/requirements.txt`. Set
 `REPO2DEMO_PYTHON` if the server should use another Python environment. Select **分析视频** in the
 workbench, choose an MP4 and optionally an SRT. Uploads use resumable, SHA-256 verified 4 MiB chunks.
+For a tutorial produced in the recording tab, choose **分析这段教程**. Spring sends the verified
+recording and captions directly to the same indexing pipeline. Reopening a recording reuses its
+analysis ID. The video status lists associated recording IDs as `recordingIds`.
 The worker runs faster-whisper ASR and scene-filtered keyframe OCR concurrently, with separate checkpoints.
 VideoContext aligns speech, OCR and subtitles, and organizes the evidence into one-minute chapters.
 
@@ -160,6 +166,9 @@ edits, downloads two export revisions and decodes their frames. When the server 
 `scripts/mock-claim-provider.py`, add `--check-model-fixture` to check the supported claim and its
 citations. The **Verify** GitHub Actions workflow runs the offline regression suite on changes. Its
 manual dispatch also records and analyzes a fresh walkthrough before running the API acceptance.
+Run `python scripts/check-recording-analysis.py` against the running server to verify the
+recording-to-analysis handoff locally. It recalculates the content ID from the original recording,
+checks the two-way link and validates a query's citations and execution trace.
 
 Repo2Demo uses the MIT-licensed demovie package, with attribution to its authors. Application orchestration, recording, evidence checks and the example application are maintained here.
 

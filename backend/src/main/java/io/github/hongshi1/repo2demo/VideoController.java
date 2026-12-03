@@ -21,7 +21,7 @@ import static org.springframework.http.HttpStatus.*;
 
 @RestController
 @RequestMapping("/api/video")
-public class VideoController {
+public class VideoController implements RecordingAnalysis {
     private final ObjectMapper json;
     private final Path project;
     private final String python;
@@ -69,6 +69,13 @@ public class VideoController {
 
     record UploadRequest(String name, long size) {}
     record QueryRequest(String question) {}
+
+    @Override
+    public String submitVerifiedRecording(Path run) throws IOException {
+        String id = uploads.importRecording(run);
+        enqueue(id);
+        return id;
+    }
 
     @PostMapping("/uploads")
     @ResponseStatus(CREATED)
@@ -127,6 +134,7 @@ public class VideoController {
         result.put("id", id);
         result.put("stage", stage);
         result.put("input", json.readTree(folder.resolve("input.json").toFile()));
+        result.put("recordingIds", uploads.recordings(folder));
         if (state != null) result.put("progress", state);
         if ("done".equals(stage)) {
             JsonNode context = json.readTree(folder.resolve("video-context.json").toFile());

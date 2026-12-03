@@ -9,7 +9,7 @@ async function request(url, options) {
     try {
       response = await fetch(url, options);
     } catch (failure) {
-      if (attempt === retries) throw failure;
+      if (options?.signal?.aborted || attempt === retries) throw failure;
     }
     if (response?.ok) return response.status === 204 ? null : response.json();
     if (response && (attempt === retries || ![429, 502, 503, 504].includes(response.status))) {
@@ -30,7 +30,7 @@ const jsonBody = (value) => ({ method: 'POST', headers: { 'Content-Type': 'appli
 
 export default {
   components: { CutEditor },
-  setup() {
+  setup(_, { expose }) {
     const file = ref(null);
     const captions = ref(null);
     const video = ref(null);
@@ -41,25 +41,57 @@ export default {
     const percent = ref(0);
     const busy = ref(false);
     const querying = ref(false);
+    const resuming = ref(false);
     const lastVideo = ref(localStorage.getItem('repo2demo:last-analyzed'));
     const cutDirty = ref(false);
     const route = computed(() => video.value ? '/api/video/' + video.value.id : '');
+    const steps = computed(() => {
+      const trace = result.value?.trace;
+      if (!Array.isArray(trace) || !trace.length) return null;
+      return {
+        plan: trace.find(step => step.role === 'planner'),
+        retrieval: trace.find(step => step.operation === 'retrieve'),
+        frames: trace.find(step => step.operation === 'targeted_frame_ocr'),
+        supplement: trace.find(step => step.operation === 'nearby_source_retrieval'),
+        review: trace.find(step => step.operation === 'verify_source_and_time'),
+      };
+    });
     const labels = { queued: '等待解析', probing: '读取视频', extracting: '提取语音与画面文字',
       indexing: '构建证据索引', archiving: '归档视频证据', done: '视频证据就绪',
       failed: '解析失败', interrupted: '处理已中断' };
     let timer;
+    let view = new AbortController();
+    let linked;
 
-    async function refresh() {
-      const activeRoute = route.value;
-      const updated = await request(activeRoute);
-      if (route.value !== activeRoute) return;
+    function selectVideo(id) {
+      clearTimeout(timer);
+      view.abort();
+      view = new AbortController();
+      querying.value = false;
+      resuming.value = false;
+      result.value = null;
+      question.value = '';
+      error.value = '';
+      video.value = id ? { id } : null;
+    }
+
+    async function refresh(scope = view) {
+      if (scope.signal.aborted || !route.value) return;
+      clearTimeout(timer);
+      let updated;
+      try { updated = await request(route.value, { signal: scope.signal }); }
+      catch (reason) {
+        if (!scope.signal.aborted) showError(reason);
+        return;
+      }
+      if (scope.signal.aborted) return;
       video.value = updated;
       if (video.value.stage === 'done') {
         lastVideo.value = video.value.id;
         localStorage.setItem('repo2demo:last-analyzed', video.value.id);
       }
       if (!['done', 'failed', 'interrupted'].includes(video.value.stage)) {
-        timer = setTimeout(() => refresh().catch(showError), 800);
+        timer = setTimeout(() => refresh(scope), 800);
       }
     }
 
@@ -67,13 +99,31 @@ export default {
       return !cutDirty.value || window.confirm('离开当前视频会丢弃尚未保存的剪辑，继续吗？');
     }
 
+    async function analyzeTutorial(demoId) {
+      if (busy.value) return false;
+      if (linked?.demoId === demoId && video.value?.id === linked.videoId) {
+        if (!video.value.stage) void refresh();
+        return true;
+      }
+      if (!canSwitchVideo()) return false;
+      busy.value = true;
+      try {
+        if (linked?.demoId !== demoId) {
+          const analysis = await request('/api/demos/' + encodeURIComponent(demoId) + '/analysis', { method: 'POST' });
+          if (typeof analysis?.id !== 'string' || !analysis.id) throw new Error('未收到教程分析任务编号。');
+          linked = { demoId, videoId: analysis.id };
+        }
+        if (video.value?.id !== linked.videoId) selectVideo(linked.videoId);
+        void refresh();
+        return true;
+      } finally { busy.value = false; }
+    }
+    expose({ busy, analyzeTutorial });
+
     async function reopen() {
       if (busy.value || !lastVideo.value || !canSwitchVideo()) return;
-      clearTimeout(timer);
       busy.value = true;
-      result.value = null;
-      error.value = '';
-      video.value = { id: lastVideo.value };
+      selectVideo(lastVideo.value);
       try { await refresh(); }
       catch (reason) { showError(reason); }
       finally { busy.value = false; }
@@ -88,11 +138,8 @@ export default {
       const source = file.value;
       const subtitle = captions.value;
       busy.value = true;
-      error.value = '';
       percent.value = 0;
-      result.value = null;
-      video.value = null;
-      clearTimeout(timer);
+      selectVideo(null);
       try {
         const subtitleHash = subtitle ? await checksum(subtitle) : '-';
         const key = 'repo2demo:upload:' + [source.name, source.size, source.lastModified, subtitleHash].join(':');
@@ -143,11 +190,15 @@ export default {
     }
 
     async function resume() {
+      if (resuming.value) return;
+      const scope = view;
+      resuming.value = true;
       error.value = '';
       try {
-        await request(route.value + '/resume', { method: 'POST' });
-        await refresh();
-      } catch (reason) { showError(reason); }
+        await request(route.value + '/resume', { method: 'POST', signal: scope.signal });
+        await refresh(scope);
+      } catch (reason) { if (!scope.signal.aborted) showError(reason); }
+      finally { if (!scope.signal.aborted) resuming.value = false; }
     }
 
     async function search() {
@@ -155,12 +206,12 @@ export default {
       querying.value = true;
       result.value = null;
       error.value = '';
-      const activeRoute = route.value;
+      const scope = view;
       try {
-        const answer = await request(activeRoute + '/query', jsonBody({ question: question.value }));
-        if (route.value === activeRoute) result.value = answer;
-      } catch (reason) { if (route.value === activeRoute) showError(reason); }
-      finally { querying.value = false; }
+        const answer = await request(route.value + '/query', { ...jsonBody({ question: question.value }), signal: scope.signal });
+        if (!scope.signal.aborted) result.value = answer;
+      } catch (reason) { if (!scope.signal.aborted) showError(reason); }
+      finally { if (!scope.signal.aborted) querying.value = false; }
     }
 
     function seek(time) {
@@ -170,9 +221,9 @@ export default {
       }
     }
 
-    onUnmounted(() => clearTimeout(timer));
+    onUnmounted(() => { clearTimeout(timer); view.abort(); });
     return { file, captions, video, player, question, result, error, percent, busy, querying,
-      route, labels, upload, resume, search, seek, cutDirty, lastVideo, reopen };
+      route, labels, upload, resume, resuming, refresh, search, steps, seek, cutDirty, lastVideo, reopen };
   },
   template: /* html */ `
     <form @submit.prevent="upload">
@@ -190,7 +241,8 @@ export default {
     <section v-if="video" aria-live="polite">
       <h2>{{ labels[video.stage] || '读取状态' }}</h2>
       <p v-if="video.progress?.error">{{ video.progress.error }}</p>
-      <button v-if="['failed', 'interrupted', 'queued'].includes(video.stage)" @click="resume">继续分析</button>
+      <button v-if="['failed', 'interrupted', 'queued'].includes(video.stage)" :disabled="resuming" @click="resume">继续分析</button>
+      <button v-if="error && !['done','failed','interrupted'].includes(video.stage)" @click="refresh()">重新读取状态</button>
       <template v-if="video.stage === 'done'">
         <video ref="player" controls aria-label="原片" :src="route + '/files/video.mp4'"></video>
         <p>语音 {{ video.sourceCounts.asr }} 段 · 字幕 {{ video.sourceCounts.subtitle }} 段 · 画面文字 {{ video.sourceCounts.ocr }} 段</p>
@@ -203,6 +255,19 @@ export default {
           </div>
         </form>
         <p v-if="result?.status === 'insufficient_evidence'">没有找到足够的证据。</p>
+        <details v-if="steps">
+          <summary>查看 Agent 检索过程</summary>
+          <ul>
+            <li v-if="steps.plan"><strong>Planner</strong> ·
+              {{ steps.plan.mode === 'summary' ? '分章摘要' : '定向检索' }}
+              <span v-if="steps.plan.budget != null"> · 上下文预算 {{ steps.plan.budget }} 单位</span></li>
+            <li v-if="steps.retrieval"><strong>Executor</strong> · 命中 {{ steps.retrieval.candidates }} 条候选证据
+              <span v-if="steps.frames"> · 补读 {{ steps.frames.frames }} 帧<span v-if="steps.frames.matched != null">，匹配 {{ steps.frames.matched }} 帧</span></span>
+              <span v-else> · 本次未补读画面</span>
+              <span v-if="steps.supplement?.evidence_ids?.length"> · 补充引用 {{ steps.supplement.evidence_ids.join('、') }}</span></li>
+            <li v-if="steps.review"><strong>Critic</strong> · 核验来源与时间，接受 {{ steps.review.accepted }} 条证据引用</li>
+          </ul>
+        </details>
         <ul v-if="result?.assertions?.length">
           <li v-for="assertion in result.assertions" :key="assertion.statement">
             <strong>{{ assertion.verdict === 'conflict' ? '证据冲突' : '证据支持' }}</strong>

@@ -13,6 +13,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
@@ -29,6 +30,7 @@ public class DemoController {
     private final Path config;
     private final Path runs;
     private final ObjectMapper json;
+    private final RecordingAnalysis analysis;
     private final ExecutorService jobs = new ThreadPoolExecutor(
         1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(4));
     private final Map<String, Process> processes = new ConcurrentHashMap<>();
@@ -36,11 +38,12 @@ public class DemoController {
 
     public DemoController(@Value("${repo2demo.project:.}") String root,
                           @Value("${repo2demo.config:demo.config.json}") String configFile,
-                          ObjectMapper json) throws IOException {
+                          ObjectMapper json, RecordingAnalysis analysis) throws IOException {
         this.project = Path.of(root).toAbsolutePath().normalize();
         this.config = project.resolve(configFile);
         this.runs = project.resolve("runs");
         this.json = json;
+        this.analysis = analysis;
         Files.createDirectories(runs);
     }
 
@@ -84,8 +87,23 @@ public class DemoController {
         if (plan != null) result.put("plan", plan);
         JsonNode verification = read(dir, "verification.json");
         if (verification != null) result.put("verification", verification);
+        JsonNode receipt = read(dir, "analysis.json");
+        if (receipt != null) result.put("analysisId", receipt.path("id").asText());
         result.put("artifacts", MEDIA_TYPES.keySet().stream().filter(name -> Files.isRegularFile(dir.resolve(name))).sorted().toList());
         return result;
+    }
+
+    @PostMapping("/{id}/analysis")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public Map<String, String> analyze(@PathVariable String id) throws IOException {
+        Path dir = runFolder(id);
+        JsonNode state = read(dir, "status.json");
+        JsonNode verification = read(dir, "verification.json");
+        if (state == null || !"done".equals(state.path("stage").asText())
+                || verification == null || !"passed".equals(verification.path("result").asText())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "The recording must finish and pass verification.");
+        }
+        return Map.of("id", analysis.submitVerifiedRecording(dir));
     }
 
     @GetMapping("/{id}/files/{name}")
@@ -108,7 +126,7 @@ public class DemoController {
 
     private JsonNode read(Path dir, String name) throws IOException {
         Path path = dir.resolve(name);
-        if (!Files.isRegularFile(path)) return null;
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return null;
         return json.readTree(path.toFile());
     }
 
@@ -119,7 +137,10 @@ public class DemoController {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
         Path dir = runs.resolve(id);
-        if (!Files.isRegularFile(dir.resolve("request.json"))) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isRegularFile(dir.resolve("request.json"), LinkOption.NOFOLLOW_LINKS)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
         return dir;
     }
 

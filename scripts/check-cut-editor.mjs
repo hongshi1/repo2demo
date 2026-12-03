@@ -15,6 +15,13 @@ const evidence = [
 ];
 let saved = { revision: 0, clips: [], duration: 500, evidence };
 let renderBusy = true;
+const demo = '/api/demos/demo-check';
+const analysis = '/api/video/derived-check';
+let bridgeRequests = 0;
+let statusReads = 0;
+let uploads = 0;
+let releaseBridge;
+let staleQuery;
 const pageErrors = [];
 const browser = await chromium.launch();
 try {
@@ -23,8 +30,31 @@ try {
   await context.route(origin + '/**', async route => {
     const path = new URL(route.request().url()).pathname;
     const respond = (json, status = 200) => route.fulfill({ status, json });
+    if (path.startsWith('/api/video/uploads')) uploads++;
+    if (path === '/api/demos') return respond({ id: 'demo-check' }, 202);
+    if (path === demo) return respond({ id: 'demo-check', stage: 'done' });
+    if (path === demo + '/analysis') {
+      assert.equal(route.request().method(), 'POST');
+      bridgeRequests++;
+      if (bridgeRequests === 1) return respond({}, 503);
+      await new Promise(resolve => { releaseBridge = resolve; });
+      return respond({ id: 'derived-check' }, 202);
+    }
+    if (path === analysis) {
+      statusReads++;
+      return respond({ id: 'derived-check', stage: statusReads === 1 ? 'queued' : 'done',
+        sourceCounts: { asr: 0, subtitle: 1, ocr: 1 } });
+    }
+    if (path === analysis + '/cut') return respond({ revision: 0, clips: [], duration: 500, evidence });
+    if (path === analysis + '/query') return respond({ claims: [], trace: [
+      { role: 'planner', mode: 'search', budget: 900 },
+      { role: 'executor', operation: 'retrieve', candidates: 5 },
+      { role: 'executor', operation: 'targeted_frame_ocr', frames: 3, matched: 1 },
+      { role: 'critic', operation: 'verify_source_and_time', accepted: 2 },
+    ] });
     if (path === api) return respond({ id: 'editor-check', stage: 'done', sourceCounts: { asr: 1, ocr: 1, subtitle: 1 } });
     if (path === api + '/query') {
+      if (route.request().postDataJSON().question === 'delayed') { staleQuery = route; return; }
       const hit = e => ({ evidence_id: e.id, start: e.start, end: e.end, source: e.source, quote: e.text });
       return respond({ claims: [hit(evidence[1]), hit(evidence[0]),
         hit({ ...evidence[0], id: 'Q_TEMP' })] });
@@ -116,8 +146,49 @@ try {
   await page.getByLabel('成片预览', { exact: true }).waitFor();
   assert.equal(await page.getByRole('link', { name: '下载 MP4' }).getAttribute('href'), api + '/cut/exports/1/video.mp4');
   assert.equal(await page.getByRole('link', { name: '下载证据清单' }).getAttribute('href'), api + '/cut/exports/1/manifest.json');
+  // A running query must never replace the next video's evidence or keep its controls busy.
+  await page.getByLabel('检索视频证据').fill('delayed');
+  await Promise.all([page.waitForRequest(r => r.url().endsWith(api + '/query')), button('查找证据').click()]);
+  await button('加入', page.locator('[data-evidence="E0003"]')).click();
+  await button('录制教程').click();
+  await button('生成教程').click();
+  page.once('dialog', dialog => dialog.dismiss());
+  await button('分析这段教程').click();
+  assert.equal(bridgeRequests, 0);
+  await button('分析视频').click();
+  assert.ok(await clip('E0003').isVisible());
+  await button('录制教程').click();
+  page.once('dialog', dialog => dialog.accept());
+  await button('分析这段教程').click();
+  await page.getByRole('alert').filter({ hasText: '无法打开教程分析' }).waitFor();
+  assert.equal(bridgeRequests, 1);
+  await button('分析视频').click();
+  assert.ok(await clip('E0003').isVisible());
+  await button('录制教程').click();
+  page.once('dialog', dialog => dialog.accept());
+  await button('分析这段教程').click();
+  assert.equal(await button('正在打开分析…').isDisabled(), true);
+  releaseBridge();
+  await page.getByRole('heading', { name: '等待解析' }).waitFor();
+  await page.getByRole('heading', { name: '视频证据就绪' }).waitFor();
+  assert.equal(await page.getByLabel('检索视频证据').inputValue(), '');
+  assert.equal(await button('查找证据').isEnabled(), true);
+  await staleQuery.fulfill({ status: 500, json: {} });
+  await page.getByLabel('检索视频证据').fill('verify');
+  await button('查找证据').click();
+  await page.getByText('查看 Agent 检索过程').click();
+  for (const text of ['定向检索', '命中 5 条候选证据', '补读 3 帧', '接受 2 条证据引用']) {
+    assert.ok(await page.locator('details').getByText(text, { exact: false }).last().isVisible());
+  }
+  assert.equal(await page.getByRole('alert').count(), 0);
+  await button('加入', page.locator('[data-evidence="E0001"]')).click();
+  await button('录制教程').click();
+  await button('分析这段教程').click();
+  assert.ok(await clip('E0001').isVisible());
+  assert.equal(bridgeRequests, 2);
+  assert.equal(uploads, 0);
   assert.deepEqual(pageErrors, []);
-  console.log('Verified evidence selection, editing, persistence, optimistic conflicts and render retry in Chromium.');
+  console.log('Verified evidence editing, persistence, conflict recovery, demo handoff and query traces in Chromium.');
 } finally {
   await browser.close();
 }
