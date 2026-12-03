@@ -66,6 +66,24 @@ class EvidenceTests(unittest.TestCase):
                 self.assertEqual(answer(folder, "summary", 160)["mode"], "summary")
                 self.assertEqual(answer(folder, "zzzzzz", 160)["status"], "insufficient_evidence")
 
+    def test_frame_probe_uses_the_matched_utterance_not_the_cheapest_passage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            speech = track([segment("asr", 1.5, "Set the request time out to 30 seconds."),
+                            segment("subtitle", 1.7, "Set the request timeout to thirty seconds."),
+                            segment("asr", 12, "Reload the page.")])
+            context = build_context({"duration": 25}, speech, track([]))
+            context["retrieval"] = "bm25+hashed_lexical"
+            (folder / "video-context.json").write_text(json.dumps(context), encoding="utf-8")
+            with patch("analyze.verify_frames", return_value=([], 3)) as probe:
+                result = answer(folder, "What is the request timeout?", 200)
+            anchor = probe.call_args.args[1]
+            self.assertEqual((anchor["source"], anchor["start"]), ("asr", 1.5))
+            step = next(s for s in result["trace"] if s.get("operation") == "targeted_frame_ocr")
+            self.assertEqual((step["anchor"], step["terms"]), (anchor["id"], ["request", "timeout"]))
+            with patch("analyze.verify_frames", side_effect=AssertionError("no relevant text anchor")):
+                self.assertEqual(answer(folder, "What is the license?", 200)["status"], "insufficient_evidence")
+
     def test_failed_visual_stage_reuses_audio_and_changed_model_invalidates_it(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)

@@ -12,7 +12,7 @@ import sys
 import numpy as np
 
 from media import build_context, extract_visual, metadata, parse_srt, transcribe, verify_frames
-from retrieval import HybridIndex, pack_evidence, tokenize
+from retrieval import HybridIndex, QUESTION_WORDS, matching_terms, pack_evidence, scene_anchor, tokenize
 
 
 @dataclass(frozen=True)
@@ -154,6 +154,7 @@ def answer(folder, question, budget):
         vectors = entry["vectors"]
         query_vector = embed(entry["model"], [question])[0]
     mode = "summary" if terms & {"summary", "summarize", "摘要", "总结", "概括"} else "search"
+    query_terms = terms - QUESTION_WORDS
     trace = [{"role": "planner", "mode": mode, "budget": budget}]
     rows = ctx["evidence"]
     index = HybridIndex(rows, vectors, ctx["retrieval"])
@@ -166,26 +167,25 @@ def answer(folder, question, budget):
         hits = index.search(question, limit=18, query_vector=query_vector)
         similarities = np.array(vectors) @ np.array(query_vector) if vectors is not None else None
         similarities_by_id = dict(zip((r["id"] for r in rows), similarities)) if similarities is not None else {}
-        hits = [e for e in hits if terms & set(tokenize(e["text"])) or similarities_by_id.get(e["id"], 0) >= 0.30]
+        hits = [e for e in hits if matching_terms(e["text"], query_terms) or similarities_by_id.get(e["id"], 0) >= 0.30]
     trace.append({"role": "executor", "operation": "retrieve", "candidates": len(hits)})
     packed, cost = pack_evidence(hits, budget)
-    speech = next((e for e in packed if e["source"] in {"asr", "subtitle"}), None)
-    if speech and mode == "search":
-        seed = speech
-        terms_to_recheck = terms & set(tokenize(seed["text"]))
+    seed, terms_to_recheck = scene_anchor(packed, query_terms) if mode == "search" else (None, set())
+    if seed:
 
         def matches_scene(item):
             return (item["source"] == "ocr" and item["start"] <= seed["end"] + 4
                     and item["end"] >= seed["start"] - 4
-                    and bool(terms_to_recheck & set(tokenize(item["text"]))))
+                    and bool(matching_terms(item["text"], terms_to_recheck)))
 
         if not any(matches_scene(item) for item in packed):
             nearby = [item for item in rows if matches_scene(item)]
             if not nearby and terms_to_recheck and budget - cost >= 60:
-                nearby, examined = verify_frames(folder, seed, ctx["metadata"]["duration"], terms_to_recheck, tokenize)
+                nearby, examined = verify_frames(folder, seed, ctx["metadata"]["duration"], terms_to_recheck, matching_terms)
                 rows = rows + nearby
                 trace.append({"role": "executor", "operation": "targeted_frame_ocr",
-                              "frames": examined, "matched": len(nearby)})
+                              "frames": examined, "matched": len(nearby),
+                              "anchor": seed["id"], "terms": sorted(terms_to_recheck)})
             supplement, added_cost = pack_evidence(nearby[:8], budget - cost)
             packed += supplement
             cost += added_cost

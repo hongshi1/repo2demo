@@ -51,5 +51,7 @@ jobs:
           curl --retry 20 --retry-connrefused --retry-delay 1 --fail --silent --output /dev/null http://127.0.0.1:8080/
           python scripts/check-recording-analysis.py > recording-result.json
           run_id=$(python -c "import json; print(json.load(open('recording-result.json'))['runId'])")
+          video_id=$(python -c "import json; print(json.load(open('recording-result.json'))['videoId'])")
+          python scripts/check-targeted-ocr.py "runs/$run_id/tutorial.mp4" "runs/media/videos/$video_id/video-context.json"
           python scripts/check-video-analysis.py "runs/$run_id/tutorial.mp4" "runs/$run_id/captions.srt" --check-cut --check-model-fixture
           python -c "import json; codes=[json.loads(line)['status'] for line in open('provider.log')]; assert codes[:4] == [429,503,200,200], codes"

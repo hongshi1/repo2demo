@@ -7,6 +7,12 @@ import re
 import numpy as np
 
 
+QUESTION_WORDS = frozenset(
+    "a an the is are was were be do does did what which how when where of to in on for and or "
+    "的 了 吗 呢 是 什么 多少 如何 哪个".split()
+)
+
+
 def tokenize(text):
     latin = re.findall(r"[a-z0-9_]+", text.lower())
     cjk = re.findall(r"[\u4e00-\u9fff]+", text)
@@ -14,6 +20,40 @@ def tokenize(text):
         latin.extend(run)
         latin.extend(run[i:i + 2] for i in range(len(run) - 1))
     return latin
+
+
+def matching_terms(text, query_terms):
+    """Also recognize field names split by ASR, for example 'time out' for 'timeout'."""
+    pairs = re.findall(r"\b([a-z0-9_]+)\s+(?=([a-z0-9_]+)\b)", text.lower(), flags=re.ASCII)
+    joined = {left + right for left, right in pairs}
+    return query_terms.intersection(set(tokenize(text)) | joined)
+
+
+def scene_anchor(packed, query_terms):
+    """Choose a speech interval by query coverage, independently of context packing order."""
+    candidates = []
+    for row in packed:
+        if row["source"] in {"asr", "subtitle"}:
+            matched = matching_terms(row["text"], query_terms)
+            if matched:
+                candidates.append((row, matched))
+    if not candidates:
+        return None, set()
+
+    best, terms = max(candidates, key=lambda pair: (len(pair[1]), pair[0]["score"]))
+    if best["source"] == "subtitle":
+        # Subtitles can lead or lag narration. Use the aligned utterance as the
+        # frame clock only when it independently matches the same query terms.
+        aligned = []
+        for row, matched in candidates:
+            if row["source"] == "asr" and terms <= matched:
+                overlap = min(row["end"], best["end"]) - max(row["start"], best["start"])
+                span = max(row["end"], best["end"]) - min(row["start"], best["start"])
+                if span > 0 and overlap >= span / 2:
+                    aligned.append((overlap / span, row))
+        if aligned:
+            best = max(aligned, key=lambda pair: pair[0])[1]
+    return best, terms
 
 
 def estimate_units(text):

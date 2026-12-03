@@ -172,7 +172,7 @@ def extract_visual(folder: Path, settings, meta):
     return {"segments": evidence, "frames": frames, "engine": engine, "warnings": warnings}
 
 
-def verify_frames(folder, seed, duration, terms, tokenize):
+def verify_frames(folder, seed, duration, terms, matching_terms):
     """Read a limited window around the speech, including frames omitted by indexing."""
     from rapidocr_onnxruntime import RapidOCR
 
@@ -189,7 +189,7 @@ def verify_frames(folder, seed, duration, terms, tokenize):
                 continue
             examined += 1
             content = ocr_text(ocr, image)
-            if not set(tokenize(content)) & terms:
+            if not matching_terms(content, terms):
                 continue
             number = int(round(second * 10))
             relative = f"frames/verify-{number:06}.jpg"
