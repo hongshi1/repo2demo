@@ -3,6 +3,7 @@ import math
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import wave
 
 import cv2
@@ -96,6 +97,38 @@ def transcribe(folder: Path, settings):
             "language": language, "warnings": []}
 
 
+def read_frame(cap, timestamp):
+    cap.set(cv2.CAP_PROP_POS_MSEC, timestamp * 1000)
+    ok, image = cap.read()
+    if not ok:
+        return None
+    if image.shape[1] > 1280:
+        image = cv2.resize(image, (1280, round(image.shape[0] * 1280 / image.shape[1])))
+    return image
+
+
+def open_video(path):
+    return cv2.VideoCapture(str(path), cv2.CAP_FFMPEG, [cv2.CAP_PROP_N_THREADS, 2])
+
+
+def save_frame(path, image):
+    encoded, data = cv2.imencode(".jpg", image)
+    if not encoded:
+        raise ValueError("Cannot encode source frame")
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as temporary:
+        pending = Path(temporary.name)
+        temporary.write(data.tobytes())
+    try:
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def ocr_text(ocr, image):
+    results, _ = ocr(image)
+    return " | ".join(str(row[1]) for row in (results or []) if float(row[2]) >= 0.55)
+
+
 def extract_visual(folder: Path, settings, meta):
     frame_dir = folder / "frames"
     frame_dir.mkdir(exist_ok=True)
@@ -109,30 +142,61 @@ def extract_visual(folder: Path, settings, meta):
         except ImportError:
             engine = "unavailable"
             warnings.append("OCR needs the media extra; sampled frames are still exported")
-    cap = cv2.VideoCapture(str(folder / "video.mp4"))
+    cap = open_video(folder / "video.mp4")
     frames, evidence = [], []
+    previous = None
+    last_kept = -10
     try:
         for index in range(min(settings.max_frames, math.ceil(meta["duration"] / interval))):
             timestamp = index * interval
-            cap.set(cv2.CAP_PROP_POS_MSEC, timestamp * 1000)
-            ok, image = cap.read()
-            if not ok:
+            image = read_frame(cap, timestamp)
+            if image is None:
                 continue
-            if image.shape[1] > 1280:
-                image = cv2.resize(image, (1280, round(image.shape[0] * 1280 / image.shape[1])))
+            signature = cv2.resize(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), (192, 108))
+            if previous is not None and timestamp - last_kept < 10:
+                difference = cv2.absdiff(previous, signature)
+                if np.mean(difference > 20) < 0.003:
+                    continue
+            previous, last_kept = signature, timestamp
             relative = f"frames/{index:05}.jpg"
-            cv2.imwrite(str(folder / relative), image)
+            save_frame(folder / relative, image)
             frames.append({"time": round(timestamp, 3), "path": relative})
             if ocr is not None:
-                results, _ = ocr(image)
-                lines = [str(r[1]) for r in (results or []) if float(r[2]) >= 0.55]
-                if lines:
+                content = ocr_text(ocr, image)
+                if content:
                     evidence.append({"start": round(timestamp, 3),
                                      "end": round(min(meta["duration"], timestamp + interval), 3),
-                                     "text": " | ".join(lines), "source": "ocr", "frame": relative})
+                                     "text": content, "source": "ocr", "frame": relative})
     finally:
         cap.release()
     return {"segments": evidence, "frames": frames, "engine": engine, "warnings": warnings}
+
+
+def verify_frames(folder, seed, duration, terms, tokenize):
+    """Read a limited window around the speech, including frames omitted by indexing."""
+    from rapidocr_onnxruntime import RapidOCR
+
+    cap = open_video(folder / "video.mp4")
+    ocr = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1)
+    results = []
+    try:
+        midpoint = (seed["start"] + seed["end"]) / 2
+        for second in sorted({round(max(0, min(duration - 0.2, midpoint + delta)), 1)
+                              for delta in (-1, 0, 1)}):
+            image = read_frame(cap, second)
+            if image is None:
+                continue
+            content = ocr_text(ocr, image)
+            if not set(tokenize(content)) & terms:
+                continue
+            number = int(round(second * 10))
+            relative = f"frames/verify-{number:06}.jpg"
+            save_frame(folder / relative, image)
+            results.append({"id": f"V{number:06}", "text": content, "source": "ocr",
+                            "start": second, "end": min(duration, second + 0.2), "frame": relative})
+    finally:
+        cap.release()
+    return results
 
 
 def build_context(meta, audio, visual):

@@ -41,7 +41,8 @@ export default {
     const querying = ref(false);
     const route = computed(() => video.value ? '/api/video/' + video.value.id : '');
     const labels = { queued: '等待解析', probing: '读取视频', extracting: '提取语音与画面文字',
-      indexing: '构建证据索引', done: '视频证据就绪', failed: '解析失败', interrupted: '处理已中断' };
+      indexing: '构建证据索引', archiving: '归档视频证据', done: '视频证据就绪',
+      failed: '解析失败', interrupted: '处理已中断' };
     let timer;
 
     async function refresh() {
@@ -154,7 +155,7 @@ export default {
     <section v-if="video" aria-live="polite">
       <h2>{{ labels[video.stage] || '读取状态' }}</h2>
       <p v-if="video.progress?.error">{{ video.progress.error }}</p>
-      <button v-if="['failed', 'interrupted'].includes(video.stage)" @click="resume">继续分析</button>
+      <button v-if="['failed', 'interrupted', 'queued'].includes(video.stage)" @click="resume">继续分析</button>
       <template v-if="video.stage === 'done'">
         <video ref="player" controls :src="route + '/files/video.mp4'"></video>
         <p>语音 {{ video.sourceCounts.asr }} 段 · 字幕 {{ video.sourceCounts.subtitle }} 段 · 画面文字 {{ video.sourceCounts.ocr }} 段</p>
@@ -167,10 +168,17 @@ export default {
           </div>
         </form>
         <p v-if="result?.status === 'insufficient_evidence'">没有找到足够的证据。</p>
+        <ul v-if="result?.assertions?.length">
+          <li v-for="assertion in result.assertions" :key="assertion.statement">
+            <strong>{{ assertion.verdict === 'conflict' ? '证据冲突' : '证据支持' }}</strong>
+            {{ assertion.statement }}
+            <span>（{{ assertion.citations.join('、') }}）</span>
+          </li>
+        </ul>
         <ol v-if="result?.claims.length" class="video-claims">
           <li v-for="claim in result.claims" :key="claim.evidence_id">
             <button @click="seek(claim.start)">{{ claim.start.toFixed(1) }} 秒</button>
-            <span>{{ claim.source }}</span> {{ claim.quote }}
+            <span>{{ claim.evidence_id }} · {{ claim.source }}</span> {{ claim.quote }}
             <a v-if="claim.frame" :href="route + '/' + claim.frame">查看画面</a>
           </li>
         </ol>

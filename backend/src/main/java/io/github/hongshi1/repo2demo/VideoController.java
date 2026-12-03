@@ -3,6 +3,7 @@ package io.github.hongshi1.repo2demo;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
+import jakarta.annotation.PostConstruct;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.FileSystemResource;
@@ -26,6 +27,10 @@ public class VideoController {
     private final String python;
     private final VideoUploads uploads;
     private final VideoAdmission admission;
+    private final VideoBroker broker;
+    private final VideoJobLedger ledger;
+    private final VideoObjectStore objects;
+    private final VideoClaims claims;
     private final ExecutorService jobs = new ThreadPoolExecutor(
             1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(4));
     private final Set<String> active = ConcurrentHashMap.newKeySet();
@@ -34,12 +39,28 @@ public class VideoController {
 
     public VideoController(@Value("${repo2demo.project:.}") String root,
                            @Value("${repo2demo.python:python}") String python,
-                           ObjectMapper json, VideoAdmission admission) throws IOException {
+                           @Value("${REPO2DEMO_MEDIA_ROOT:}") String storage,
+                           ObjectMapper json, VideoAdmission admission,
+                           VideoBroker broker, VideoJobLedger ledger, VideoObjectStore objects,
+                           VideoClaims claims) throws IOException {
         this.json = json;
         this.project = Path.of(root).toAbsolutePath().normalize();
         this.python = python;
-        this.uploads = new VideoUploads(project.resolve("runs").resolve("media"), json, admission);
+        Path data = storage.isBlank() ? project.resolve("runs").resolve("media") : Path.of(storage).toAbsolutePath();
+        this.uploads = new VideoUploads(data, json, admission);
         this.admission = admission;
+        this.broker = broker;
+        this.ledger = ledger;
+        this.objects = objects;
+        this.claims = claims;
+    }
+
+    @PostConstruct
+    void start() throws Exception {
+        if (broker.enabled() && (!admission.enabled() || !ledger.enabled())) {
+            throw new IllegalStateException("RocketMQ video mode requires Redis and MySQL");
+        }
+        broker.start(this::consume);
     }
 
     record UploadRequest(String name, long size) {}
@@ -90,7 +111,14 @@ public class VideoController {
         Path folder = uploads.videoFolder(id);
         JsonNode state = state(folder);
         String stage = state == null ? "queued" : state.path("stage").asText();
-        if (!active.contains(id) && !Set.of("done", "failed").contains(stage)) stage = "interrupted";
+        if (broker.enabled()) {
+            String persisted = ledger.stage(id);
+            if ("running".equals(persisted) && "done".equals(stage)) stage = "archiving";
+            if ("running".equals(persisted) && !admission.processingLock(id).isLocked()) stage = "interrupted";
+            if ("queued".equals(persisted) || "failed".equals(persisted)) stage = persisted;
+        } else if (!active.contains(id) && !Set.of("done", "failed").contains(stage)) {
+            stage = "interrupted";
+        }
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("id", id);
         result.put("stage", stage);
@@ -118,7 +146,7 @@ public class VideoController {
 
     @GetMapping("/{id}/frames/{name}")
     public ResponseEntity<FileSystemResource> frame(@PathVariable String id, @PathVariable String name) {
-        if (!name.matches("[0-9]{5}\\.jpg")) throw new ResponseStatusException(NOT_FOUND);
+        if (!name.matches("(?:[0-9]{5}|verify-[0-9]{6})\\.jpg")) throw new ResponseStatusException(NOT_FOUND);
         return resource(uploads.videoFolder(id).resolve("frames").resolve(name), "image/jpeg");
     }
 
@@ -141,7 +169,7 @@ public class VideoController {
             result = Files.createTempFile(folder, "query-", ".json");
             stderr = Files.createTempFile(folder, "query-", ".log");
             execute(List.of("query", folder.toString(), "--question=" + question), result, stderr, 90);
-            return json.readTree(result.toFile());
+            return claims.review(question, json.readTree(result.toFile()));
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new ResponseStatusException(SERVICE_UNAVAILABLE, "Query was interrupted.");
@@ -156,6 +184,19 @@ public class VideoController {
 
     private synchronized void enqueue(String id) throws IOException {
         Path folder = uploads.videoFolder(id);
+        if (broker.enabled()) {
+            if ("done".equals(ledger.stage(id))) return;
+            ledger.schedule(id);
+            try {
+                broker.publish(id);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new ResponseStatusException(SERVICE_UNAVAILABLE, "Job submission interrupted", interrupted);
+            } catch (Exception unavailable) {
+                throw new ResponseStatusException(SERVICE_UNAVAILABLE, "Job pending. Resume to resend.", unavailable);
+            }
+            return;
+        }
         if (active.contains(id)) return;
         if (Files.isRegularFile(folder.resolve("video-context.json"))) {
             JsonNode existing = state(folder);
@@ -164,7 +205,17 @@ public class VideoController {
         writeStatus(folder, Map.of("stage", "queued"));
         active.add(id);
         try {
-            jobs.submit(() -> index(id, folder));
+            jobs.submit(() -> {
+                try {
+                    index(folder);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                } catch (IOException failure) {
+                    fail(folder);
+                } finally {
+                    active.remove(id);
+                }
+            });
         } catch (RejectedExecutionException busy) {
             active.remove(id);
             writeStatus(folder, Map.of("stage", "interrupted", "error", "Queue full. Resume later."));
@@ -172,23 +223,55 @@ public class VideoController {
         }
     }
 
-    private void index(String id, Path folder) {
+    private boolean consume(String id) {
+        var lock = admission.processingLock(id);
+        if (!lock.tryLock()) return false;
         try {
-            execute(List.of("index", folder.toString()), folder.resolve("worker-output.json"),
-                    folder.resolve("worker.log"), 1800);
-        } catch (IOException failure) {
-            try {
-                JsonNode previous = state(folder);
-                if (previous == null || !previous.path("stage").asText().equals("failed")) {
-                    writeStatus(folder, Map.of("stage", "failed", "error", "Media worker failed. Check local worker.log."));
+            String stage = ledger.stage(id);
+            if (stage == null || Set.of("done", "failed").contains(stage)) return true;
+            Path folder = uploads.videoFolder(id);
+            ledger.begin(id);
+            JsonNode saved = state(folder);
+            if (saved == null || !saved.path("stage").asText().equals("done")) {
+                try {
+                    index(folder);
+                } catch (WorkerBusy anotherAttempt) {
+                    return false;
+                } catch (IOException failure) {
+                    fail(folder);
+                    ledger.finish(id, "failed");
+                    return true;
                 }
-            } catch (IOException ignored) { /* status will show interrupted if the disk is unavailable. */ }
-        } catch (InterruptedException stopped) {
+            }
+            objects.save(id, folder, List.of("video.mp4", "captions.srt", "video-context.json",
+                    "audio-checkpoint.json", "visual-checkpoint.json", "embeddings.json"));
+            ledger.finish(id, "done");
+            return true;
+        } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
+            return false;
+        } catch (IOException archiveFailed) {
+            throw new IllegalStateException("Video worker could not read or archive " + id, archiveFailed);
         } finally {
-            active.remove(id);
+            if (lock.isHeldByCurrentThread()) lock.unlock();
         }
     }
+
+    private void index(Path folder) throws IOException, InterruptedException {
+        execute(List.of("index", folder.toString()), folder.resolve("worker-output.json"),
+                folder.resolve("worker.log"), 1800);
+    }
+
+    private void fail(Path folder) {
+        try {
+            JsonNode previous = state(folder);
+            if (previous == null || !previous.path("stage").asText().equals("failed")) {
+                writeStatus(folder, Map.of("stage", "failed", "error", "Media worker failed. Check local worker.log."));
+            }
+        } catch (IOException ignored) { /* status will show interrupted if the disk is unavailable. */ }
+    }
+
+    private static final class WorkerBusy extends IOException { }
 
     private void execute(List<String> arguments, Path stdout, Path stderr, long timeout)
             throws IOException, InterruptedException {
@@ -199,6 +282,7 @@ public class VideoController {
         children.add(child);
         try {
             if (!child.waitFor(timeout, TimeUnit.SECONDS)) throw new IOException("Media worker timed out.");
+            if (child.exitValue() == 75) throw new WorkerBusy();
             if (child.exitValue() != 0) throw new IOException("Media worker exited " + child.exitValue());
         } finally {
             if (child.isAlive()) terminate(child);

@@ -4,6 +4,7 @@ import jakarta.annotation.PreDestroy;
 import org.redisson.Redisson;
 import org.redisson.api.RScript;
 import org.redisson.api.RMap;
+import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.StringCodec;
 import org.redisson.config.Config;
@@ -53,8 +54,16 @@ final class VideoAdmission {
     boolean allow(String operation) {
         if (redis == null) return true;
         String key = "repo2demo:video:budget:" + operation;
-        int capacity = operation.equals("query") ? 4 : 8;
-        long interval = operation.equals("query") ? 5000 : 10000;
+        int capacity = switch (operation) {
+            case "query" -> 4;
+            case "model" -> 6;
+            default -> 8;
+        };
+        long interval = switch (operation) {
+            case "query" -> 5000;
+            case "model" -> 2500;
+            default -> 10000;
+        };
         try {
             Number result = redis.getScript(StringCodec.INSTANCE).eval(
                     RScript.Mode.READ_WRITE, TOKEN_BUCKET, RScript.ReturnType.INTEGER,
@@ -68,6 +77,10 @@ final class VideoAdmission {
     Map<String, String> receipts(String uploadId) {
         return redis == null ? Map.of() : receiptMap(uploadId).readAllMap();
     }
+
+    boolean enabled() { return redis != null; }
+
+    RLock processingLock(String videoId) { return redis.getLock("repo2demo:video:job:" + videoId); }
 
     void rememberChunk(String uploadId, int index, String checksum) {
         if (redis != null) {

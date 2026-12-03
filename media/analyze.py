@@ -2,6 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import os
@@ -10,7 +11,7 @@ import sys
 
 import numpy as np
 
-from media import build_context, extract_visual, metadata, parse_srt, transcribe
+from media import build_context, extract_visual, metadata, parse_srt, transcribe, verify_frames
 from retrieval import HybridIndex, pack_evidence, tokenize
 
 
@@ -18,7 +19,7 @@ from retrieval import HybridIndex, pack_evidence, tokenize
 class Settings:
     enable_asr: bool = True
     enable_ocr: bool = True
-    asr_model: str = os.getenv("REPO2DEMO_ASR_MODEL", "tiny.en")
+    asr_model: str = os.getenv("REPO2DEMO_ASR_MODEL", "tiny")
     frame_interval: float = 2.0
     max_frames: int = 360
     max_duration_seconds: int = 7200
@@ -34,6 +35,23 @@ def write(folder, name, payload):
 
 def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+@contextmanager
+def index_lock(folder):
+    # Keep a lock in the media process so a surviving child can finish after a JVM crash.
+    with (folder / "index.lock").open("a+b") as handle:
+        handle.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.lockf(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB, 1)
+        except (BlockingIOError, PermissionError, OSError):
+            raise SystemExit(75)
+        yield
 
 
 def embed(model_name, texts):
@@ -67,6 +85,8 @@ def index_video(folder, settings, reuse=True):
         "audio": (transcribe, (folder, settings)),
         "visual": (extract_visual, (folder, settings, meta)),
     }
+    signatures = {"audio": f"asr-window-v1/{settings.asr_model}",
+                  "visual": f"scene-ocr-v3/{settings.frame_interval}/{settings.max_frames}"}
     evidence = {}
     failures = {}
     progress("extracting")
@@ -74,8 +94,9 @@ def index_video(folder, settings, reuse=True):
         futures = {}
         for key, (operation, args) in workers.items():
             checkpoint = folder / (key + "-checkpoint.json")
-            if reuse and checkpoint.is_file():
-                evidence[key] = read(checkpoint)
+            cached = read(checkpoint) if reuse and checkpoint.is_file() else {}
+            if cached.get("signature") == signatures[key]:
+                evidence[key] = cached
                 status["completed"].append(key)
                 status["reused"].append(key)
             else:
@@ -87,7 +108,7 @@ def index_video(folder, settings, reuse=True):
                 result = future.result()
                 if result["engine"] == "unavailable":
                     raise RuntimeError(result["warnings"][0])
-                write(folder, key + "-checkpoint.json", result)
+                write(folder, key + "-checkpoint.json", {**result, "signature": signatures[key]})
                 evidence[key] = result
                 status["completed"].append(key)
             except Exception as error:
@@ -99,7 +120,9 @@ def index_video(folder, settings, reuse=True):
     audio = {**evidence["audio"], "segments": evidence["audio"]["segments"] + segments}
     context = build_context(meta, audio, evidence["visual"])
     context["engines"]["subtitles"] = "srt" if segments else None
-    context["overview"] = " / ".join(c["summary"] for c in context["chapters"][:6])
+    chapters = context["chapters"]
+    selected = np.linspace(0, len(chapters) - 1, min(6, len(chapters)), dtype=int)
+    context["overview"] = " / ".join(chapters[position]["summary"] for position in selected)
     context["source_counts"] = {
         source: sum(item["source"] == source for item in context["evidence"])
         for source in ("asr", "subtitle", "ocr")
@@ -131,7 +154,9 @@ def answer(folder, question, budget):
     rows = ctx["evidence"]
     index = HybridIndex(rows, vectors, ctx["retrieval"])
     if mode == "summary":
-        each_chapter = {c["evidence_ids"][0] for c in ctx["chapters"]}
+        chapters = ctx["chapters"]
+        positions = np.linspace(0, len(chapters) - 1, min(10, len(chapters)), dtype=int)
+        each_chapter = {chapters[position]["evidence_ids"][0] for position in positions}
         hits = [{**item, "score": 1} for item in rows if item["id"] in each_chapter]
     else:
         hits = index.search(question, limit=18, query_vector=query_vector)
@@ -140,14 +165,18 @@ def answer(folder, question, budget):
         hits = [e for e in hits if terms & set(tokenize(e["text"])) or similarities_by_id.get(e["id"], 0) >= 0.30]
     trace.append({"role": "executor", "operation": "retrieve", "candidates": len(hits)})
     packed, cost = pack_evidence(hits, budget)
-    if packed and mode == "search" and len({e["source"] for e in packed}) == 1:
-        # Retry near the top hit using a different source and shared query terms.
-        seed = packed[0]
+    speech = next((e for e in packed if e["source"] in {"asr", "subtitle"}), None)
+    if speech and mode == "search" and not any(e["source"] == "ocr" for e in packed):
+        seed = speech
         terms_to_recheck = terms & set(tokenize(seed["text"]))
-        supplemental = [item for item in rows if item["source"] != seed["source"]
+        supplemental = [item for item in rows if item["source"] == "ocr"
                         and item["start"] <= seed["end"] + 4
                         and item["end"] >= seed["start"] - 4
                         and terms_to_recheck & set(tokenize(item["text"]))]
+        if not supplemental and budget - cost >= 60:
+            supplemental = verify_frames(folder, seed, ctx["metadata"]["duration"], terms_to_recheck, tokenize)
+            rows = rows + supplemental
+            trace.append({"role": "executor", "operation": "targeted_frame_ocr", "frames": len(supplemental)})
         supplement, added_cost = pack_evidence(supplemental[:8], budget - cost)
         packed += supplement
         cost += added_cost
@@ -155,7 +184,9 @@ def answer(folder, question, budget):
                       "evidence_ids": [item["id"] for item in supplement]})
     by_id = {source["id"]: source for source in rows}
     verified = []
-    for evidence in packed[:10]:
+    # Reserve visible space for successful supplemental evidence even when the initial retrieval was full.
+    ordered = packed if len(packed) <= 10 else packed[:8] + packed[-2:]
+    for evidence in ordered:
         source = by_id.get(evidence["id"])
         if source and source["text"] == evidence["text"] and 0 <= source["start"] < source["end"]:
             verified.append(source)
@@ -176,7 +207,8 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == "index":
-            result = index_video(args.folder, Settings())
+            with index_lock(args.folder):
+                result = index_video(args.folder, Settings())
         else:
             result = answer(args.folder, args.question, args.budget)
         print(json.dumps(result, ensure_ascii=True), flush=True)

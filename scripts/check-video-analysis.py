@@ -31,12 +31,16 @@ def main():
     parser.add_argument("mp4", type=Path)
     parser.add_argument("srt", type=Path)
     parser.add_argument("--base", default="http://127.0.0.1:8080")
+    parser.add_argument("--marker", default="", help="Keep each run independent by tagging the MP4 free-space box")
     args = parser.parse_args()
     base = args.base.rstrip("/")
     original = args.mp4.read_bytes()
     # ISO BMFF permits a free-space box. It preserves the streams and creates multiple chunks.
     size = 5 * 1024 * 1024
-    data = original + struct.pack(">I4s", size, b"free") + b"\0" * (size - 8)
+    marker = args.marker.encode("utf-8")
+    if len(marker) > 128:
+        parser.error("--marker must be 128 UTF-8 bytes or fewer")
+    data = original + struct.pack(">I4s", size, b"free") + marker + b"\0" * (size - 8 - len(marker))
     json_headers = {"Content-Type": "application/json"}
 
     def new_upload():
@@ -97,6 +101,8 @@ def main():
     assert result["claims"] and result["trace"][-1]["role"] == "critic"
     assert any("30" in row["quote"] or "thirty" in row["quote"].lower() for row in result["claims"]), result
     assert all(0 <= row["start"] < row["end"] <= status["duration"] + 0.5 for row in result["claims"])
+    source_frame = next(row["frame"] for row in result["claims"] if row["frame"])
+    assert call(base, route + "/" + source_frame).startswith(b"\xff\xd8")
     ranged = call(base, route + "/files/video.mp4", headers={"Range": "bytes=0-63"}, expected=206)
     assert ranged == data[:64]
     print(json.dumps({"video": job_id, "stages": status["sourceCounts"],

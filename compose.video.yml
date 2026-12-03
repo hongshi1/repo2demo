@@ -1,0 +1,54 @@
+services:
+  redis:
+    image: redis:7.4-alpine
+    ports: ["127.0.0.1:18764:6379"]
+  nameserver:
+    image: apache/rocketmq:5.3.2
+    command: ["sh", "mqnamesrv"]
+    environment:
+      MAX_POSSIBLE_HEAP: 128m
+    ports: ["127.0.0.1:9876:9876"]
+  broker:
+    image: apache/rocketmq:5.3.2
+    command: ["sh", "mqbroker", "-c", "/etc/repo2demo/broker.conf"]
+    environment:
+      NAMESRV_ADDR: nameserver:9876
+      MAX_POSSIBLE_HEAP: 512m
+    depends_on:
+      nameserver:
+        condition: service_started
+      broker-storage:
+        condition: service_completed_successfully
+    ports: ["127.0.0.1:10911:10911"]
+    volumes:
+      - ./deploy/rocketmq-broker.conf:/etc/repo2demo/broker.conf:ro
+      - rocketmq-data:/home/rocketmq/store
+  broker-storage:
+    image: apache/rocketmq:5.3.2
+    user: "0:0"
+    entrypoint: ["sh", "-c", "chown rocketmq:rocketmq /home/rocketmq/store"]
+    volumes:
+      - rocketmq-data:/home/rocketmq/store
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${REPO2DEMO_MYSQL_ROOT_PASSWORD:?set REPO2DEMO_MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: repo2demo
+      MYSQL_USER: repo2demo
+      MYSQL_PASSWORD: ${REPO2DEMO_MYSQL_PASSWORD:?set REPO2DEMO_MYSQL_PASSWORD}
+    ports: ["127.0.0.1:18765:3306"]
+    volumes:
+      - mysql-data:/var/lib/mysql
+  minio:
+    image: ghcr.io/coollabsio/minio@sha256:4f75fd76598afa23919555d1363e1fb13c632d9bcd4ce8edcf21d3cca2ed0579
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: repo2demo
+      MINIO_ROOT_PASSWORD: ${REPO2DEMO_MINIO_PASSWORD:?set REPO2DEMO_MINIO_PASSWORD}
+    ports: ["127.0.0.1:18766:9000"]
+    volumes:
+      - minio-data:/data
+volumes:
+  rocketmq-data:
+  mysql-data:
+  minio-data:

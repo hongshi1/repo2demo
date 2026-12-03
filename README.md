@@ -1,6 +1,6 @@
 # Repo2Demo
 
-Repo2Demo turns a supported local Web application and a feature goal into a narrated walkthrough with browser evidence. It extends [demovie](https://github.com/enszrlu/demovie) by translating a replay plan into a capture flow and recording the same flow as live browser actions with step checks.
+Repo2Demo records narrated walkthroughs of supported local web applications and analyzes existing software tutorials with timestamped evidence. Its recording workflow extends [demovie](https://github.com/enszrlu/demovie) by capturing real browser actions and validating each step.
 
 The included Config Studio application demonstrates saving a timeout or retry count and verifying it after a reload.
 
@@ -18,7 +18,7 @@ node node_modules/playwright/cli.js install --only-shell chromium
 node node_modules/playwright-core/cli.js install --only-shell chromium
 npm run build
 mvn -f backend/pom.xml package
-java -jar backend/target/repo2demo-0.1.0.jar
+java -jar backend/target/repo2demo-0.2.0.jar
 ```
 
 Run the commands from the repository root. Open http://127.0.0.1:8080, enter a timeout or retry goal, and start the demo. To run just the Node worker, use:
@@ -51,22 +51,60 @@ The launch manifest records the entry script hash and the current Git revision w
 Install the local media dependencies with `python -m pip install -r media/requirements.txt`. Set
 `REPO2DEMO_PYTHON` if the server should use another Python environment. Select **分析视频** in the
 workbench, choose an MP4 and optionally an SRT. Uploads use resumable, SHA-256 verified 4 MiB chunks.
-The worker runs faster-whisper ASR and RapidOCR concurrently and stores their checkpoints separately.
-The resulting VideoContext aligns speech, OCR and subtitle evidence by timestamp.
+The worker runs faster-whisper ASR and scene-filtered keyframe OCR concurrently, with separate checkpoints.
+VideoContext aligns speech, OCR and subtitles, and organizes the evidence into one-minute chapters.
 
 Set `REPO2DEMO_EMBED_MODEL` to a Sentence Transformers model ID or a local snapshot path after installing
 `media/requirements-embedding.txt` to combine BM25 with learned embeddings. The default also supports local keyword
-retrieval with a hashed lexical vector. The evidence panel returns verified source excerpts with timestamps
-and an optional source image. ASR downloads its model on first use unless `REPO2DEMO_ASR_MODEL` points to a
-cache or compatible model directory.
+retrieval with a hashed lexical vector. Queries route to chapter summaries or evidence retrieval. When
+matching speech has no corresponding indexed visuals, the executor checks for relevant OCR near the
+speech, then runs OCR on up to three targeted frames as needed. The panel links returned passages to their
+time and source. ASR defaults to the multilingual Whisper tiny model. Use `REPO2DEMO_ASR_MODEL` to override it.
 
 For Redis-backed chunk receipts and a shared upload/query rate limit, start a local Redis service and set
 `REPO2DEMO_REDIS_URL` to its Redisson address, such as `redis://127.0.0.1:6379`. The rate limiter uses
 server time to refill tokens. With Redis configured, unavailable admission returns HTTP 503.
 
 Run the media API acceptance script with `python scripts/check-video-analysis.py VIDEO.mp4 CAPTIONS.srt`
-against a running server using the released timeout tutorial. See [the capability checklist](docs/video-agent-scope.md)
-for the current state of the Video Agent extension.
+against a running server using the released timeout tutorial. The
+[acceptance notes](docs/video-agent-scope.md) describe the fixtures and show which paths were exercised.
+
+### Run an independent video worker
+
+The default run command works on one machine without infrastructure. To separate the web API and video
+worker, start the services in `compose.video.yml`. Set `REPO2DEMO_MYSQL_ROOT_PASSWORD`,
+`REPO2DEMO_MYSQL_PASSWORD` and `REPO2DEMO_MINIO_PASSWORD` in the environment or an ignored `.env` file first.
+
+~~~sh
+docker compose -f compose.video.yml up -d
+docker compose -f compose.video.yml exec broker sh mqadmin updateTopic \
+  -n nameserver:9876 -b 127.0.0.1:10911 -t REPO2DEMO_VIDEO_INDEX
+~~~
+
+Set these variables in both Java processes:
+
+| Variable | Local value |
+| --- | --- |
+| `REPO2DEMO_ROCKETMQ_NAMESRV` | `127.0.0.1:9876` |
+| `REPO2DEMO_REDIS_URL` | `redis://127.0.0.1:18764` |
+| `REPO2DEMO_MYSQL_URL` | `jdbc:mysql://127.0.0.1:18765/repo2demo?sslMode=DISABLED&allowPublicKeyRetrieval=true` |
+| `REPO2DEMO_MYSQL_USER` | `repo2demo` |
+| `REPO2DEMO_MYSQL_PASSWORD` | The MySQL application password above |
+| `REPO2DEMO_MEDIA_ROOT` | An absolute directory shared by the web API and the worker |
+| `REPO2DEMO_MINIO_URL` | `http://127.0.0.1:18766` (optional) |
+| `REPO2DEMO_MINIO_USER` | `repo2demo` when using the local MinIO service |
+| `REPO2DEMO_MINIO_PASSWORD` | The MinIO password above |
+
+Start one Java process with `REPO2DEMO_VIDEO_ROLE=web` and the same JAR command as before. Start the other
+with `REPO2DEMO_VIDEO_ROLE=worker` and add `--spring.main.web-application-type=none` to the command. In this
+mode MySQL tracks task state, workers use Redisson locks, and the processing result is committed before
+the RocketMQ delivery is acknowledged. Configure MinIO to archive the source and index artifacts.
+
+For optional natural-language claims, set `REPO2DEMO_MODEL_URL` to an OpenAI-compatible base URL, along
+with `REPO2DEMO_MODEL_NAME` and `REPO2DEMO_MODEL_KEY`. LangChain4j drafts claims from retrieved excerpts,
+runs a separate review call and validates returned citation IDs. The query sends the selected excerpts
+to the configured model endpoint. Retries consume the Redis model-call budget when Redis is configured.
+Use `scripts/mock-claim-provider.py` for an offline protocol check with injected HTTP 429 and 503 responses.
 
 ## Development
 
